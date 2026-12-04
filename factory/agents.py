@@ -20,7 +20,7 @@ import logging
 import re
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import autonomy, containers, notify
@@ -58,6 +58,9 @@ class RunContext:
     provider: Provider
     run_dir: Path
     deadline: float          # time.monotonic() value the whole run must end by
+    # Repos (owner/name, lower case) whose main isn't protected by a ruleset,
+    # found by the preflight. Coding agents don't work on them.
+    unprotected: set[str] = field(default_factory=set)
 
     def minutes_left(self) -> float:
         return (self.deadline - time.monotonic()) / 60

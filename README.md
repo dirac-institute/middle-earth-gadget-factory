@@ -133,6 +133,8 @@ token (the lincc-frameworks ones, when their token comes):
    no deletion, no force-push, changes only by pull request.
 3. Check it from the factory's token: `GET /repos/OWNER/REPO/rules/branches/main`
    should list `deletion`, `non_fast_forward` and `pull_request`.
+   The factory checks this itself before every run (`factoryctl check`
+   too): coding agents skip a repo without these rules, and Slack says so.
 
 The ruleset requires no approvals, because agents currently act as the
 maintainer's own account and nobody can approve their own PR. So it stops

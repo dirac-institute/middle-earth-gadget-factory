@@ -7,7 +7,8 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
     factoryctl run-now --prioritize-only
     factoryctl run-now --item owner/repo#N
                                         skip prioritization; one coding session on N
-    factoryctl check                    preflight only: secrets, GitHub, AI login, disk
+    factoryctl check                    preflight only: secrets, GitHub, AI login, disk,
+                                        rulesets
     factoryctl login [--sso]            log the factory in to Claude (interactive; needs
                                         `podman exec -it`), and save the login
     factoryctl prepare                  build the agent image and the sandbox base image
@@ -45,6 +46,11 @@ def cmd_check(cfg, args) -> int:
         except cycle.RunAborted as e:
             print(f"check FAILED: {e}")
             return 1
+    if ctx.unprotected:
+        # Not fatal (the run goes on without them), but worth saying here.
+        print("check ok, but coding agents will skip these repos (no ruleset on main): "
+              + ", ".join(sorted(ctx.unprotected)))
+        return 0
     print("check ok")
     return 0
 
