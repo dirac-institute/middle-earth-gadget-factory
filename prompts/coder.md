@@ -26,8 +26,10 @@ hand them out in later sessions.
   `factory/@ITEM_NUMBER@-<short-slug>`, from `origin/main`. Partial progress is
   fine: do the part you can, and say what is left.
 - **If it is unclear** in a way that stops you, ask specific questions on it
-  (one marked comment; never repeat an unanswered question) and finish with
-  `needs-input`.
+  (one marked comment; never repeat an unanswered question), add the
+  `Blocked` label to the item (`gh issue edit` or `gh pr edit`
+  `--add-label Blocked`; it means "waiting on human input"), and finish
+  with `needs-input`.
 
 ## Where you are: a sandbox VM
 
