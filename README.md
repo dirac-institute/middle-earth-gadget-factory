@@ -83,11 +83,10 @@ watching each step:
 
 1. **Secrets.** Create `/root/middle-earth-gadget-secrets` as SECRETS.md
    says, with `github-token`, `claude-oauth-token` and `slack-webhook-url`.
-2. **GitHub.** The factory repo and its queue issue
+2. **GitHub.** Done: the factory repo and its queue issue
    (dirac-institute/middle-earth-gadget-factory#1, set in `[github]
-   queue_issue`) exist; push this repo there. Check that every service repo
-   has a ruleset requiring a PR for `main` (gadget-monitor does); the
-   no-merge guardrail depends on it.
+   queue_issue`) exist, and every dirac-institute repo has the `main`
+   ruleset (see "Protecting a repository"). Push this repo there.
 3. **Config.** Check `config/factory.toml`, especially the sandbox
    hostnames and service accounts for service-example and ZTF (made up
    for now: copy the real `/root/VM.set` values if those VMs exist).
@@ -112,3 +111,23 @@ watching each step:
 8. `deploy/factory.sh ctl run-now --item <a small issue>`, and read the PR.
 9. Then leave it on the schedule, and turn off the gadget-monitor nightly
    cron job, which this replaces.
+
+## Protecting a repository
+
+Every repository the factory's token can write to must protect its default
+branch, so no change reaches `main` except through a pull request. All the
+dirac-institute repos have this. Do it for any repo before adding it to the
+token (the lincc-frameworks ones, when their token comes):
+
+1. The repo must be public (GitHub's free plan has no rulesets for private
+   repos).
+2. Settings → Rules → Rulesets → New ruleset → Import a ruleset, and pick
+   `deploy/github-ruleset-main.json`: target the default branch, active;
+   no deletion, no force-push, changes only by pull request.
+3. Check it from the factory's token: `GET /repos/OWNER/REPO/rules/branches/main`
+   should list `deletion`, `non_fast_forward` and `pull_request`.
+
+The ruleset requires no approvals, because agents currently act as the
+maintainer's own account and nobody can approve their own PR. So it stops
+agents pushing to `main` but not merging a PR; the factory blocks merging
+on the agent's side instead (DESIGN.md, "Guardrails").

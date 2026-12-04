@@ -17,19 +17,26 @@ spec, which the controller's provider (factory/providers/) wrote.
     git           {"name": ..., "email": ...}: git author; also sets up GitHub
                   HTTPS auth from GH_TOKEN
     clone         [{"repo": "owner/name", "dest": "/path"}]: repos to clone first
+    guard         [{"pattern": regex, "message": text}]: shell commands the
+                  agent may not run (see "guard" below)
     workdir       where the agent runs
     stdin_file    file given to the agent on stdin (the prompt)
     argv          the command that runs the agent
 
 The agent's output goes to this script's stdout, which the controller saves.
 
-Two helper subcommands are available to the agent and to git:
+Helper subcommands, used by the agent, git and the agent runtime:
 
     python3 agent-entry.py notify "message"    post to Slack (if the agent was given the webhook)
     python3 agent-entry.py git-credential get  git credential helper (GitHub token from GH_TOKEN)
+    python3 agent-entry.py guard               pre-command check: reads the command the agent
+                                               is about to run (JSON on stdin), refuses it
+                                               (exit status 2, reason on stderr) if it matches
+                                               a guard pattern
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -47,6 +54,9 @@ def run(spec_path):
     spec = json.loads(Path(spec_path).read_text())
     env = dict(os.environ)
     env.update(spec.get("env", {}))
+    # The guard runs as a child of the agent runtime, so it finds its rules
+    # in the environment the runtime was started with.
+    env["FACTORY_GUARD"] = json.dumps(spec.get("guard", []))
 
     secrets_dir = Path(spec.get("secrets_dir", "/run/factory-secrets"))
     for var, name in spec.get("secrets_env", {}).items():
@@ -94,6 +104,29 @@ def git_credential(op):
     return 0
 
 
+def guard():
+    """Decide whether the agent may run a shell command.
+
+    The agent runtime calls this before each command, with JSON on stdin
+    (Claude Code's PreToolUse hook input: tool_name, tool_input.command).
+    Exit status 0 lets the command run; 2 refuses it, and what we print on
+    stderr is shown to the agent as the reason.
+    """
+    try:
+        rules = json.loads(os.environ["FACTORY_GUARD"])
+        event = json.load(sys.stdin)
+    except (KeyError, ValueError) as e:
+        # Fail closed: with no rules to check against, nothing runs.
+        print(f"factory guard is misconfigured ({e}); refusing all commands", file=sys.stderr)
+        return 2
+    command = (event.get("tool_input") or {}).get("command") or ""
+    for rule in rules:
+        if re.search(rule["pattern"], command):
+            print(rule["message"], file=sys.stderr)
+            return 2
+    return 0
+
+
 def notify(text):
     url = os.environ.get("FACTORY_SLACK_WEBHOOK")
     who = os.environ.get("FACTORY_AGENT_NAME", "agent")
@@ -113,6 +146,8 @@ def main(argv):
         return run(argv[1])
     if len(argv) >= 2 and argv[0] == "git-credential":
         return git_credential(argv[1])
+    if argv == ["guard"]:
+        return guard()
     if len(argv) >= 2 and argv[0] == "notify":
         return notify(" ".join(argv[1:]))
     print(__doc__, file=sys.stderr)

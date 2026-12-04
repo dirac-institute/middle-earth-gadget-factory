@@ -192,7 +192,8 @@ so in their PRs. GPU, DTN, LSDB and Postgres are left for later (BACKLOG.md).
 
 | Rule | Enforced by (automation) | Also stated in |
 |---|---|---|
-| Agents don't merge | Repository rulesets requiring a PR and review for `main`. The fine-grained token has no admin rights to bypass them. Deny rules for `gh pr merge` etc., generated from `config/autonomy.toml` | prompts, from `config/autonomy.toml` |
+| Agents don't push to `main` | Repository rulesets: every change to `main` goes through a PR (for everyone), no force-push, no deletion. The token has no Administration permission, so it can't change them | prompts, from `config/autonomy.toml` |
+| Agents don't merge or approve PRs | Two layers, both generated from `config/autonomy.toml`: Claude Code deny rules (`gh pr merge`, ...) and a guard hook run before every shell command that refuses merges by any obvious route (`gh pr merge`, REST `/pulls/N/merge`, GraphQL `mergePullRequest`, auto-merge, `gh pr review --approve`). Not airtight: see "Known gaps" | prompts, and the guard's refusal message |
 | Agents don't deploy to production | No agent has a route or credentials to a production host: coders are in a VM; the prioritizer is in a container with only GitHub/Slack/AI tokens; no host SSH keys exist in either | prompts, from `config/autonomy.toml` |
 | Coding happens in a sandbox | The controller only starts coding agents inside a fresh VM, launched by code, with the agent started inside it | `prompts/coder.md` |
 | Sandboxes are ephemeral | `snapshot=on` disk; VM killed and session files removed at session end; everything is a child of the controller container | |
@@ -203,12 +204,21 @@ so in their PRs. GPU, DTN, LSDB and Postgres are left for later (BACKLOG.md).
 | Secrets stay in memory | Read at run start; staged on tmpfs (`/dev/shm` in the controller, `/run` in VMs); removed after each session | |
 | Factory changes are reviewed | The running factory is a built image of the repo; agents can only open PRs | `prompts/prioritizer.md` |
 
-What the maintainer must set up for these to hold (README, "First
-bring-up"): a ruleset on every repo's `main` requiring a pull request, and
-a fine-grained token without administration permission.
+What the maintainer must set up for these to hold: a ruleset on every
+repo's `main` (README, "Protecting a repository"; done for all
+dirac-institute repos), and a fine-grained token without Administration
+permission (done).
 
 Known gaps (each is in BACKLOG.md):
 
+- **Merging is blocked on the agent's side only.** Agents act as the
+  maintainer's GitHub account, so GitHub can't tell their merge from the
+  maintainer's, and the ruleset can't require an approval (nobody can
+  approve their own PR). The deny rules and guard stop the obvious routes
+  and remind the agent of the policy; an agent set on getting around them
+  (say, by writing its own HTTP client) could. A separate GitHub identity
+  for agents fixes this properly, and is long-term backlog. It's also
+  where a future agent type that may review or merge would fit.
 - The agent can read its own tokens (they're in its environment), so a
   misbehaving agent could misuse them within their permissions. Short-lived,
   narrower tokens (a GitHub App) would shrink that.

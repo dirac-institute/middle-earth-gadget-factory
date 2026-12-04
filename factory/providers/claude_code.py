@@ -57,14 +57,23 @@ class ClaudeCode(Provider):
                 "write the token it prints to `claude-oauth-token` in the secrets directory "
                 "(see SECRETS.md). The next run picks it up; nothing needs restarting.")
 
-    def _settings(self, deny_rules: list[str]) -> dict:
-        return {
+    def _settings(self, deny_rules: list[str], guarded: bool) -> dict:
+        settings = {
             "permissions": {"deny": deny_rules},
             # Agent commits and PRs say where they came from in their own words.
             "includeCoAuthoredBy": False,
         }
+        if guarded:
+            # A PreToolUse hook: Claude Code runs this before every Bash
+            # command and refuses the command if it exits with status 2.
+            settings["hooks"] = {"PreToolUse": [{
+                "matcher": "Bash",
+                "hooks": [{"type": "command",
+                           "command": "python3 /run/factory/agent-entry.py guard"}],
+            }]}
+        return settings
 
-    def _base(self, deny_rules: list[str]) -> dict:
+    def _base(self, deny_rules: list[str], guard_rules: list[dict]) -> dict:
         return {
             "env": {
                 # Claude Code won't skip permission prompts as root without it.
@@ -75,15 +84,16 @@ class ClaudeCode(Provider):
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             },
             "home_files": {
-                ".claude/settings.json": self._settings(deny_rules),
+                ".claude/settings.json": self._settings(deny_rules, bool(guard_rules)),
                 # Skip the first-run screens a headless session can't answer.
                 ".claude.json": {"hasCompletedOnboarding": True,
                                  "bypassPermissionsModeAccepted": True},
             },
+            "guard": guard_rules,
         }
 
-    def launch_spec(self, *, model, max_turns, deny_rules, workdir, prompt_file) -> dict:
-        spec = self._base(deny_rules)
+    def launch_spec(self, *, model, max_turns, deny_rules, guard_rules, workdir, prompt_file) -> dict:
+        spec = self._base(deny_rules, guard_rules)
         argv = ["claude", "-p", "--permission-mode", "bypassPermissions",
                 "--output-format", "stream-json", "--verbose",
                 "--max-turns", str(max_turns)]
@@ -93,7 +103,7 @@ class ClaudeCode(Provider):
         return spec
 
     def health_check_spec(self, prompt_file) -> dict:
-        spec = self._base([])
+        spec = self._base([], [])
         spec.update(argv=["claude", "-p", "--model", "haiku", "--max-turns", "1",
                           "--output-format", "stream-json", "--verbose"],
                     workdir="/tmp", stdin_file=prompt_file)

@@ -75,6 +75,7 @@ def _launch_spec(ctx: RunContext, agent: AgentType, settings: AgentSettings, *,
     spec = ctx.provider.launch_spec(
         model=settings.model, max_turns=settings.max_turns,
         deny_rules=autonomy.deny_rules(ctx.cfg.autonomy),
+        guard_rules=autonomy.guard_rules(ctx.cfg.autonomy),
         workdir=workdir, prompt_file="/run/factory/prompt.md")
     creds = ctx.provider.credential_secrets(ctx.secrets)
     wanted = {**creds, **agent.secrets_env}

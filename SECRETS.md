@@ -40,8 +40,12 @@ settings → Fine-grained tokens → Generate.
   so the `lincc-frameworks` repos are read-only to the factory for now
   (BACKLOG.md).
 - Repository access: the service repos and the factory repo.
-- Permissions: Contents, Issues, Pull requests: read and write; Metadata:
-  read. **No** Administration (that would let it change rulesets).
+- Permissions: Contents, Issues, Pull requests, Workflows: read and write;
+  Actions, Metadata: read. **No** Administration (that would let it
+  change rulesets).
+- Workflows lets agents change CI (`.github/workflows`). That's deliberate:
+  the safeguard is the ruleset on `main`, which holds for people and agents
+  alike, so a CI change still needs the maintainer to merge it.
 - Expiry: GitHub's maximum. Preflight notices when it stops working and
   posts to Slack.
 

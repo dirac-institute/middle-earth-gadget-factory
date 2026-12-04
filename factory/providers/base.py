@@ -44,8 +44,13 @@ class Provider(ABC):
 
     @abstractmethod
     def launch_spec(self, *, model: str, max_turns: int, deny_rules: list[str],
-                    workdir: str, prompt_file: str) -> dict:
-        """The runtime part of a launch spec (argv, env, home_files)."""
+                    guard_rules: list[dict], workdir: str, prompt_file: str) -> dict:
+        """The runtime part of a launch spec (argv, env, home_files, guard).
+
+        deny_rules: the runtime's own permission rules (Claude Code syntax).
+        guard_rules: regexes for agent-entry.py's guard, which the runtime
+        must call before every shell command if it can.
+        """
 
     @abstractmethod
     def health_check_spec(self, prompt_file: str) -> dict:

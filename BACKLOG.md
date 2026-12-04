@@ -32,13 +32,26 @@ The prioritizer can ping the maintainer but answers have to go on GitHub.
 A Slack app (bot token, Socket Mode) could take replies in a thread and
 post them to the queue issue, where the prioritizer reads them.
 
-## A GitHub identity for the factory
+## A GitHub identity for the factory (long term)
 
-Agents post as the maintainer, told apart only by a `🤖` line. A GitHub
-App (or bot account) would make authorship plain, allow rulesets that
-target the agent specifically, and give short-lived (1 hour), per-repo
+Agents post as the maintainer, told apart only by a `🤖` line. That's also
+why merging is blocked only on the agent's side (deny rules and the guard
+hook, DESIGN.md "Guardrails"): GitHub can't tell an agent's merge from the
+maintainer's, and the ruleset can't require approval. A GitHub App (or bot
+account) would make authorship plain, let `main` require an approval the
+agent can't give itself, and give short-lived (1 hour), per-repo
 installation tokens instead of one long-lived token in every agent's
-environment.
+environment. Organizationally awkward, so deferred until the factory has
+proven itself.
+
+## An agent type that may review or merge (later, unspecified)
+
+The maintainer may later want an agent that reviews and merges PRs. Not
+specified yet: wait to see how the rest of the factory performs. When it
+comes, the merge policy in `config/autonomy.toml` will need to be per agent
+type rather than global (an `agents` list per section, say), and it should
+wait for the GitHub identity above, so that GitHub, not just the guard,
+decides who may merge.
 
 ## Tokens for more than one GitHub owner
 
@@ -46,6 +59,11 @@ A fine-grained token covers one owner (`dirac-institute`), so the
 `lincc-frameworks` repos (lsdb, gpu) can be read but not written. Support
 `github-token-<owner>` secrets and pick by repo owner (the coder needs one;
 the prioritizer may need several, which `gh` can't hold at once).
+
+Before any lincc-frameworks repo gets a writable token, import
+`deploy/github-ruleset-main.json` into it (README, "Protecting a
+repository"), as was done for every dirac-institute repo, and check it with
+the factory's token. Rulesets need the repo to be public (or a paid plan).
 
 ## Restrict sandbox VM egress
 

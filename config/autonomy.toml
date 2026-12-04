@@ -5,14 +5,22 @@
 #
 #   - factory/autonomy.py turns each flag into prompt text, which
 #     factory/prompts.py inserts into every agent's prompt where the
-#     {autonomy} placeholder is;
+#     @AUTONOMY@ placeholder is;
 #   - it also turns each flag into Claude Code "deny" rules, which block the
 #     matching commands in every agent session.
 #
+#   - and it turns each flag's block_patterns into a guard that Claude Code
+#     runs before every shell command (images/agent/agent-entry.py, "guard"),
+#     which refuses matching commands with block_message.
+#
+# The deny rules and the guard catch the obvious ways to break the policy,
+# not every conceivable one: agents act as the maintainer's GitHub account,
+# so GitHub itself can't tell an agent's merge from the maintainer's (see
+# DESIGN.md, "Guardrails"). Pushing straight to main IS stopped by GitHub,
+# for everyone, by the repository rulesets.
+#
 # To change the policy, change a flag below and redeploy the factory
-# container. Turning a flag on is not enough by itself: GitHub must also let
-# the token do it (for merging, the repository rulesets and the token's
-# permissions decide; see DESIGN.md, "Guardrails").
+# container.
 #
 # TOML syntax: `key = value` lines, grouped under [section] headers.
 # `true`/`false` are booleans; text in triple quotes may span several lines.
@@ -46,6 +54,23 @@ deny_rules = [
     "Bash(git push --force:*)",
     "Bash(git push -f:*)",
 ]
+# Python regular expressions, searched for anywhere in each shell command an
+# agent runs (when allowed = false). They catch merges made without
+# `gh pr merge`: through the REST API, through GraphQL, or by auto-merge.
+block_patterns = [
+    '\bgh\s+pr\s+merge\b',
+    '/pulls/\d+/merge\b',
+    '/pulls/\$\{?\w+\}?/merge\b',
+    '\bmergePullRequest\b',
+    '\benablePullRequestAutoMerge\b',
+    '\bgh\s+pr\s+review\b[^|;&]*--approve',
+]
+# What the agent is told when the guard refuses a command.
+block_message = """
+Blocked by the factory's policy (config/autonomy.toml): agents don't merge
+or approve pull requests. Push your branch, open or update the PR, and
+leave the review and merge to the maintainer.
+"""
 
 [deploy]
 # May an agent deploy to a production host?

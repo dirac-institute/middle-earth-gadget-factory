@@ -68,6 +68,58 @@ class TestPieces(Base):
                          "2026-01-02 23:30")
 
 
+class TestGuard(Base):
+    """The pre-command guard built from config/autonomy.toml."""
+
+    ENTRY = Path(__file__).resolve().parent.parent / "images" / "agent" / "agent-entry.py"
+
+    def guard(self, command):
+        import subprocess
+        env = {**os.environ, "FACTORY_GUARD": json.dumps(autonomy.guard_rules(self.cfg.autonomy))}
+        event = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+        return subprocess.run([sys.executable, str(self.ENTRY), "guard"], input=event,
+                              capture_output=True, text=True, env=env)
+
+    def test_blocks_merges(self):
+        for cmd in ["gh pr merge 12 --squash",
+                    "cd /root/x && gh pr merge --auto 3",
+                    "gh api -X PUT repos/dirac-institute/middle-earth-ztf/pulls/12/merge",
+                    'gh api -X PUT "repos/$REPO/pulls/${N}/merge"',
+                    "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+                    "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) {x} }'",
+                    "curl -X PUT -H \"Authorization: Bearer $GH_TOKEN\" https://api.github.com/repos/o/r/pulls/5/merge",
+                    "gh pr review 7 --approve"]:
+            r = self.guard(cmd)
+            self.assertEqual(r.returncode, 2, cmd)
+            self.assertIn("config/autonomy.toml", r.stderr)
+
+    def test_allows_normal_work(self):
+        for cmd in ["git push -u origin factory/12-fix-main-page",
+                    "gh pr create --title 'Merge the two configs' --body x",
+                    "gh pr view 12 --comments",
+                    "gh pr review 7 --comment -b 'looks fine'",
+                    "gh api repos/o/r/pulls/12/comments",
+                    "git merge origin/main"]:
+            self.assertEqual(self.guard(cmd).returncode, 0, cmd)
+
+    def test_fails_closed_without_rules(self):
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if k != "FACTORY_GUARD"}
+        r = subprocess.run([sys.executable, str(self.ENTRY), "guard"], input="{}",
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 2)
+
+    def test_hook_is_in_agent_settings(self):
+        from factory.providers.claude_code import ClaudeCode
+        spec = ClaudeCode("1").launch_spec(model="", max_turns=1, deny_rules=[],
+                                           guard_rules=autonomy.guard_rules(self.cfg.autonomy),
+                                           workdir="/w", prompt_file="/p")
+        hook = spec["home_files"][".claude/settings.json"]["hooks"]["PreToolUse"][0]
+        self.assertEqual(hook["matcher"], "Bash")
+        self.assertIn("agent-entry.py guard", hook["hooks"][0]["command"])
+        self.assertTrue(spec["guard"])
+
+
 class TestRun(Base):
     """A whole run, with each outside system replaced by a fake."""
 
