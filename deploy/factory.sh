@@ -57,12 +57,15 @@ start() {
     # --privileged: needed for podman inside the container (agent containers)
     #   and gives it /dev/kvm for qemu. The controller is trusted code; the
     #   agents it starts are not, and never get these privileges.
+    # --init: run a tiny init as process 1, which passes on stop signals and
+    #   cleans up finished child processes (qemu, ssh, podman) for us.
     # --tz=local: schedule times in config/factory.toml are host local time.
     # --restart=unless-stopped: comes back after a host reboot, unless it
     #   was stopped on purpose (needs podman-restart.service enabled).
     # --shm-size: /dev/shm is where secrets are staged in memory.
     podman run -d --name "$NAME" --hostname "$NAME" \
         --privileged \
+        --init \
         --tz=local \
         --restart=unless-stopped \
         --shm-size=256m \
@@ -86,7 +89,11 @@ case "${1:-}" in
     stop)    stop ;;
     restart) stop; start ;;
     status)
-        podman ps -a --filter "name=^$NAME\$" --format '{{.Names}}  {{.Status}}  image commit: {{index .Labels "factory.commit"}}'
+        if podman container exists "$NAME"; then
+            podman inspect "$NAME" --format '{{.Name}}  {{.State.Status}} since {{.State.StartedAt}}  commit {{index .Config.Labels "factory.commit"}}'
+        else
+            echo "$NAME is not running"
+        fi
         ;;
     logs)    podman logs -f "$NAME" ;;
     ctl)     shift; podman exec -it "$NAME" factoryctl "$@" ;;
