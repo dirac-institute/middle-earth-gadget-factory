@@ -14,7 +14,8 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
     factoryctl sandbox --repo NAME      boot a sandbox VM for a repo and hold it, to
                                         look around by hand (Ctrl-C ends it)
     factoryctl notify "text"            send a Slack message (tests the webhook)
-    factoryctl show-prompt AGENT        print an agent's prompt with sample values
+    factoryctl show-prompt AGENT [--workspace vm|container]
+                                        print an agent's prompt with sample values
 """
 from __future__ import annotations
 
@@ -96,8 +97,8 @@ def cmd_prepare(cfg, args) -> int:
 
 def cmd_sandbox(cfg, args) -> int:
     repo = next((r for r in cfg.repos if r.name == args.repo), None)
-    if repo is None or not repo.sandbox:
-        print(f"no sandbox-enabled repo named {args.repo!r}")
+    if repo is None or repo.workspace != "vm":
+        print(f"no repo named {args.repo!r} with a sandbox VM workspace")
         return 1
     with agents.open_sandbox(cfg, repo, f"factory-manual-{repo.vm_name}") as vm:
         print("Sandbox is up. From another shell on the host:")
@@ -118,7 +119,9 @@ def cmd_show_prompt(cfg, args) -> int:
                             REPOS_TABLE="| owner/repo | yes |", FACTORY_REPO=cfg.factory_repo,
                             QUEUE_ISSUE=cfg.queue_issue or "(none)", PREVIOUS_QUEUE="(none)",
                             OUTPUT_FILE="/run/factory/out/queue.md", MAX_ITEMS="6"),
-        "coder": dict(REPO="owner/repo", REPO_NAME="repo", FQDN="host.example.edu",
+        "coder": dict(REPO="owner/repo", REPO_NAME="repo",
+                      WORKSPACE=prompts.fragment(f"workspaces/{args.workspace}", REPO_NAME="repo",
+                                                 FQDN="host.example.edu"),
                       ITEM_REF="owner/repo#1", ITEM_NUMBER="1", ITEM_KIND="issue",
                       ITEM_TITLE="Example", ITEM_URL="https://github.com/owner/repo/issues/1",
                       ITEM_NOTE="example"),
@@ -145,6 +148,8 @@ def main(argv=None) -> int:
     p.add_argument("text")
     p = sub.add_parser("show-prompt")
     p.add_argument("agent", choices=sorted(agents.AGENT_TYPES))
+    p.add_argument("--workspace", choices=["vm", "container"], default="vm",
+                   help="for the coder: which workspace section to show")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,

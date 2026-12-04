@@ -94,13 +94,18 @@ boot_timeout_minutes = 10
 timezone = "America/Los_Angeles"
 selinux = "permissive"
 
-# Service repositories. One entry per repository.
+# Repositories the factory works on. One entry per repository.
 #
-#   name        short name, also the checkout directory (/root/<name>) in the VM
+#   name        short name, also the checkout directory (/root/<name> in a
+#               VM, /work/<name> in a container)
 #   github      owner/repo
-#   sandbox     true: coding agents may work on it in a sandbox VM.
-#               false: it is prioritized and costed, never worked on (the
-#               sandbox can't stand in for its host yet; factory issue #12).
+#   workspace   where coding agents work on it:
+#                 "vm"        a sandbox VM standing in for its production
+#                             host (needs the vm_name ... settings below)
+#                 "container" the agent container: code and tests, no host
+#                             to deploy to (the factory's own repo)
+#                 "none"      nowhere yet: it is prioritized and costed,
+#                             never worked on (factory issues #12, #24)
 #   vm_name, fqdn, svc_user, svc_uid, svc_gid
 #               what the sandbox VM pretends to be: its hostname and the
 #               service account IT would have written to /root/VM.set. These
@@ -111,7 +116,7 @@ selinux = "permissive"
 [[repos]]
 name = "middle-earth-gadget-monitor"
 github = "dirac-institute/middle-earth-gadget-monitor"
-sandbox = true
+workspace = "vm"
 vm_name = "gadget"
 fqdn = "gadget.astro.washington.edu"
 svc_user = "astro-gadget"
@@ -121,7 +126,7 @@ svc_gid = 2121734450
 [[repos]]
 name = "middle-earth-service-example"
 github = "dirac-institute/middle-earth-service-example"
-sandbox = true
+workspace = "vm"
 vm_name = "example"
 fqdn = "example.astro.washington.edu"
 svc_user = "astro-example"
@@ -131,7 +136,7 @@ svc_gid = 2100001
 [[repos]]
 name = "middle-earth-ztf"
 github = "dirac-institute/middle-earth-ztf"
-sandbox = true
+workspace = "vm"
 vm_name = "ztf"
 fqdn = "ztf.astro.washington.edu"
 svc_user = "astro-ztf"
@@ -141,19 +146,26 @@ svc_gid = 2100002
 [[repos]]
 name = "middle-earth-lsdb"
 github = "lincc-frameworks/middle-earth-lsdb"
-sandbox = false
+workspace = "none"
 
 [[repos]]
 name = "middle-earth-postgres"
 github = "dirac-institute/middle-earth-postgres"
-sandbox = false
+workspace = "none"
 
 [[repos]]
 name = "middle-earth-gpu"
 github = "lincc-frameworks/middle-earth-gpu"
-sandbox = false
+workspace = "none"
 
 [[repos]]
 name = "idac-uw-dtn"
 github = "dirac-institute/idac-uw-dtn"
-sandbox = false
+workspace = "none"
+
+# The factory itself. Its tests fake podman, qemu and GitHub, so a container
+# is enough to work on it; the maintainer deploys every change by hand.
+[[repos]]
+name = "middle-earth-gadget-factory"
+github = "dirac-institute/middle-earth-gadget-factory"
+workspace = "container"

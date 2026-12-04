@@ -2,7 +2,8 @@
 
 A software factory for maintaining and adding features to the Middle-earth VM
 infrastructure: scheduled AI agents that prioritize the work across the
-service repositories, then make and test changes in throwaway sandbox VMs
+service repositories and the factory itself, then make and test changes
+(in throwaway sandbox VMs for the services, in a container for the factory)
 and open pull requests for the maintainer to review, merge and deploy.
 
 - **DESIGN.md**: how it fits together, and the guardrails.

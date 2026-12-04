@@ -1,7 +1,8 @@
 """The few GitHub API calls the controller itself makes.
 
 Agents use `gh` directly; the controller only checks the token, looks up
-what a queue entry is, and publishes the queue and run summaries. Plain
+what a queue entry is, publishes the queue and run summaries, and checks
+factory PRs against the policy (cycle.check_policy_files). Plain
 urllib, so the controller needs no extra packages.
 """
 from __future__ import annotations
@@ -52,6 +53,29 @@ class GitHub:
 
     def comment(self, repo: str, number: int, body: str) -> None:
         self._call("POST", f"/repos/{repo}/issues/{number}/comments", {"body": body})
+
+    def comments(self, repo: str, number: int) -> list[dict]:
+        """The latest 100 comments on an issue or PR, oldest first."""
+        return self._call("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100")
+
+    def add_labels(self, repo: str, number: int, labels: list[str]) -> None:
+        self._call("POST", f"/repos/{repo}/issues/{number}/labels", {"labels": labels})
+
+    def open_pulls(self, repo: str) -> list[dict]:
+        """Open PRs, most recently updated first (up to 100)."""
+        return self._call("GET", f"/repos/{repo}/pulls?state=open&sort=updated"
+                                 "&direction=desc&per_page=100")
+
+    def pull_files(self, repo: str, number: int) -> list[str]:
+        """Paths a PR changes (up to 300, GitHub's limit for this call)."""
+        names = []
+        for page in (1, 2, 3):
+            batch = self._call("GET", f"/repos/{repo}/pulls/{number}/files"
+                                      f"?per_page=100&page={page}")
+            names += [f["filename"] for f in batch]
+            if len(batch) < 100:
+                break
+        return names
 
 
 def split_ref(ref: str) -> tuple[str, int]:

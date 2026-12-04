@@ -17,13 +17,18 @@ own to test on. `gh` is logged in through `GH_TOKEN`.
 |---|---|
 @REPOS_TABLE@
 
-Repositories marked "no" can't be worked on yet (the sandbox can't stand
+Repositories marked "no" can't be worked on yet (no workspace can stand
 in for their hosts). Cost and rank their issues all the same, but leave them
-out of the numbered queue.
+out of the numbered queue. Where coding agents work on a repository is part
+of the cost: in a container there is nothing to deploy to, so a change is
+checked by its tests and by the maintainer's review.
+
+One of them, @FACTORY_REPO@, is the factory itself: its open issues (other
+than the queue issue) are the factory's backlog. Rank them in the same
+queue as the service work.
 
 Clones of all of them are in `/work/repos/<name>` (read-only use: for
-judging what a change would take). The factory's own repository
-(@FACTORY_REPO@) is cloned at `/work/gadget-factory`, if it exists.
+judging what a change would take).
 
 ## 1. Gather
 
@@ -34,10 +39,6 @@ For each repository:
   (`gh api repos/OWNER/REPO/issues/N/comments`), reviews
   (`.../pulls/N/reviews`) and inline comments (`.../pulls/N/comments`);
 - what was merged recently (`gh pr list --state merged -L 10 -R owner/repo`).
-
-And the factory's own repository (@FACTORY_REPO@): its open issues (other
-than the queue issue) are the factory's backlog, what the factory should
-become; and its open PRs.
 
 Then the maintainer's guidance:
 
@@ -110,26 +111,15 @@ question answered, the review in, the PR merged or closed). Every item in
 your "Waiting on the maintainer" section should carry one of the two.
 Something only IT (or another person) can do is `Blocked`.
 
-## 4. Improve the factory (optional, small)
+## 4. Problems with the factory
 
-You are also how the factory improves itself. If you see the factory
-causing trouble (coding sessions repeatedly blocked for the same reason, a
-prompt that leads agents astray, an issue in @FACTORY_REPO@ asking for a
-small change, such as a small issue near the top of the factory
-backlog), you may make **one small change** per run to the factory
-repository in `/work/gadget-factory`: a prompt, a config value, docs, or a
-small code fix. Work on a branch `factory-agent/<short-slug>`, push it, and
-open a PR explaining the problem and the change. The maintainer reviews and
-deploys it by hand. Anything bigger: open an issue in @FACTORY_REPO@
-instead.
-
-That includes `config/autonomy.toml`, what agents may decide for
-themselves. If you see a case where more (or less) autonomy would matter
-to the work at a high level (say, merges that keep waiting on the
-maintainer for no benefit), you may propose a change, as an issue
-explaining what you'd change, why, and the risks. It is the maintainer's
-call; never change it in a PR unprompted, and don't re-propose what they
-have turned down.
+You rank and cost; you don't change code, the factory's included. If you
+see the factory itself causing trouble (coding sessions repeatedly blocked
+for the same reason, a prompt that leads agents astray), open an issue in
+@FACTORY_REPO@ describing it, unless one is open already. It then gets
+ranked like any other issue. The same goes for a change to what agents may
+decide for themselves (the rules above), when it matters to the work at a
+high level.
 
 ## 5. Write the queue
 
@@ -142,12 +132,8 @@ Put at most @MAX_ITEMS@ numbered entries, best first, only actionable items
 in repositories coding agents can work on. After them, for the maintainer,
 add (as `-` bullets, not numbered) a short "Waiting on the maintainer"
 section and a "Not actionable by the factory" section, each with a reason
-per item. Then a "Factory backlog" section: the factory repository's open
-issues, ranked the same way (what would help the factory's work most, per
-unit of cost), each with its cost and one line of why. Coding agents can't
-work on the factory repository, so these never go in the numbered queue;
-the maintainer works on them, or you do (section 4). The controller
-publishes the whole file as the queue issue's body.
+per item. The controller publishes the whole file as the queue issue's
+body.
 
 Then finish (see "Finishing" above): `worked` if you wrote a queue with at
 least one entry, `nothing-to-do` if nothing is actionable (write the file
