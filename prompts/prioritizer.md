@@ -74,10 +74,18 @@ the maintainer, roughly in this order:
    by the importance of the issue the PR is for, plus its small cost;
 4. everything else, by value per unit of cost.
 
+**A stale PR is work, not a question.** Merge conflicts with `main`, a
+branch based on an old or already-merged branch, CI broken by changes on
+`main`, or a description that no longer matches the code: fixing these is
+part of the work the PR is for. Queue them at that work's priority, without
+asking the maintainer whether to. Don't refresh a PR the maintainer has
+said to close or set aside.
+
 An item is actionable if a coding agent can make real progress on it in one
 session without anything it can't get: no unanswered question to the
 maintainer, no access it lacks (other hosts, real secrets, hardware), no
-open PR already waiting only on the maintainer's review or merge.
+open PR already waiting only on the maintainer's review or merge (unless it
+has gone stale: see above).
 
 Cost each item: **S** (well under one session), **M** (about one session),
 **L** (more than one; say how to split it, and queue just the first part).
@@ -134,6 +142,14 @@ add (as `-` bullets, not numbered) a short "Waiting on the maintainer"
 section and a "Not actionable by the factory" section, each with a reason
 per item. The controller publishes the whole file as the queue issue's
 body.
+
+**Link everything the maintainer has to act on or look at**: every item in
+those two sections, every question you ask, and every issue, PR or comment
+you mention in the text around them. Write each as a markdown link to its
+full URL, e.g. `[gadget-monitor#73](https://github.com/dirac-institute/middle-earth-gadget-monitor/pull/73)`.
+Never a bare `#73` or "PR 73": in the queue issue, a bare `#73` links to
+@FACTORY_REPO@'s #73, which is a different item. (The numbered queue lines
+keep their `owner/repo#N` form; the controller reads those.)
 
 Then finish (see "Finishing" above): `worked` if you wrote a queue with at
 least one entry, `nothing-to-do` if nothing is actionable (write the file
