@@ -19,9 +19,14 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import sys
 import time
+
+# Print each line as it's written, even when not on a terminal (podman
+# exec without -t, logs): these commands report progress as they go.
+print = functools.partial(print, flush=True)  # noqa: A001
 
 from . import agents, config, containers, cycle, notify, prompts, scheduler
 from .sandbox import base_image

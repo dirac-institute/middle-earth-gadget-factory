@@ -88,6 +88,11 @@ memory_mb = 4096
 disk_gb = 20
 # Minutes to wait for a fresh VM to boot and answer SSH.
 boot_timeout_minutes = 10
+# As on the production hosts (checked on gadget): Pacific time, and SELinux
+# "permissive" (logs violations, blocks nothing). "enforcing" would block,
+# for example, Apache proxying to the service on port 8080.
+timezone = "America/Los_Angeles"
+selinux = "permissive"
 
 # Service repositories. One entry per repository.
 #

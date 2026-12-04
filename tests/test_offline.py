@@ -58,6 +58,23 @@ class TestPieces(Base):
         with self.assertRaises(ValueError):
             prompts.render(self.cfg, "coder", REPO="o/r")
 
+    def test_sandbox_cloud_init(self):
+        import re
+        for repo in [r for r in self.cfg.repos if r.sandbox]:
+            text = agents.sandbox_user_data(self.cfg, repo).replace("@SSH_PUBKEY@", "ssh-ed25519 AAAA k")
+            self.assertEqual(re.findall(r"@[A-Z_]+@", text), [], repo.name)
+            try:
+                import yaml
+            except ImportError:
+                continue
+            data = yaml.safe_load(text)
+            self.assertEqual(data["fqdn"], repo.fqdn)
+            self.assertEqual(data["timezone"], "America/Los_Angeles")
+            files = {f["path"]: f["content"] for f in data["write_files"]}
+            self.assertIn("ProxyPass", files["/etc/httpd/conf.d/zz-sandbox-host.conf"])
+            self.assertNotIn("<VirtualHost", files["/etc/httpd/conf.d/ssl.conf"])
+            self.assertIn("setenforce 0", str(data["runcmd"]))
+
     def test_queue_parse(self):
         q = workqueue.parse("intro\n2. a/b#3 — cost M — later\n1. a/c#9 — cost S — first\n- a/d#1 not queued\n")
         self.assertEqual([e.ref for e in q], ["a/c#9", "a/b#3"])

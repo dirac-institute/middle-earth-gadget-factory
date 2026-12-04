@@ -195,7 +195,8 @@ same versions as the agent container, from the same install script.
 | OS | Rocky Linux 10 | same (GenericCloud image) |
 | Hostname, FQDN, `/root/VM.set`, service account | IT-provisioned | same values (from `config/factory.toml`) |
 | podman, podman-compose | installed | installed |
-| Reverse proxy | Apache, Let's Encrypt cert (mod_md) | Apache, self-signed cert |
+| Reverse proxy | Apache, Let's Encrypt cert (mod_md), PACS `ssl.conf` | Apache, self-signed cert, the same `ssl.conf` |
+| SELinux, timezone | permissive, America/Los_Angeles | same |
 | Repo checkout | `/root/<repo>` | same |
 | `/service/shire` | NFS share, root_squash, real secrets | empty local dir; agent makes stand-in secrets |
 | Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable as from production |
