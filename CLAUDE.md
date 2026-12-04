@@ -23,6 +23,7 @@ images that run agents against the Middle-earth service repos. Read
   ```
   The tests are offline (podman, qemu and GitHub are faked). Say in the PR
   what couldn't be tested that way.
-- `BACKLOG.md` holds deferred work until it moves to GitHub issues.
+- Deferred work goes in issues on the factory repo (the prioritizer ranks
+  them), not in files here.
 - `service-repositories/` holds read-only submodules of the service repos,
   for reference. Don't change them here.

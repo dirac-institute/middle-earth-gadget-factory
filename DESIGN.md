@@ -206,7 +206,7 @@ same versions as the agent container, from the same install script.
 The gadget monitor, service example and ZTF archive can be built, deployed
 and exercised end to end this way. Some parts (gadget-monitor's SSH checks
 of other hosts, real backups to NFS) can't be, and agents are told to say
-so in their PRs. GPU, DTN, LSDB and Postgres are left for later (BACKLOG.md).
+so in their PRs. GPU, DTN, LSDB and Postgres are left for later (factory issue #12).
 
 ## Guardrails
 
@@ -229,7 +229,7 @@ repo's `main` (README, "Protecting a repository"; done for all
 dirac-institute repos), and a fine-grained token without Administration
 permission (done).
 
-Known gaps (each is in BACKLOG.md):
+Known gaps (each is an issue in the factory repo):
 
 - **Merging is blocked on the agent's side only.** Agents act as the
   maintainer's GitHub account, so GitHub can't tell their merge from the

@@ -7,7 +7,7 @@ and open pull requests for the maintainer to review, merge and deploy.
 
 - **DESIGN.md**: how it fits together, and the guardrails.
 - **SECRETS.md**: the secrets it needs and how they're handled.
-- **BACKLOG.md**: deferred work (to become GitHub issues).
+- **Deferred work**: issues in the factory repo, which the prioritizer reads.
 - `service-repositories/`: the service repos, as git submodules, for reference.
 
 ## Layout

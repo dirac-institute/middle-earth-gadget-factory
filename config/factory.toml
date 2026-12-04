@@ -23,7 +23,7 @@ state_dir = "/state"
 # A work session: prioritize, coding sessions down the queue, then
 # prioritize again, so the queue you see during the day reflects the night's
 # work. Overnight, because it shares the maintainer's Claude usage (see
-# BACKLOG.md, "Running during the day").
+# factory issue #6, "Running during the day").
 session_times = ["01:00"]
 # The prioritization agent alone, e.g. to pick up comments you made on the
 # queue during the day. None for now.
@@ -47,7 +47,7 @@ max_coding_sessions = 3
 factory_repo = "dirac-institute/middle-earth-gadget-factory"
 # The issue (in factory_repo) where the controller publishes the work queue
 # the prioritization agent writes. Empty: the queue is only kept in the
-# run's log directory. (To be replaced by a kanban board; see BACKLOG.md.)
+# run's log directory. (To be replaced by a kanban board: factory issue #23.)
 queue_issue = "dirac-institute/middle-earth-gadget-factory#1"
 # The git author for agent commits.
 git_name = "Gadget factory agent"
@@ -100,7 +100,7 @@ selinux = "permissive"
 #   github      owner/repo
 #   sandbox     true: coding agents may work on it in a sandbox VM.
 #               false: it is prioritized and costed, never worked on (the
-#               sandbox can't stand in for its host yet; see BACKLOG.md).
+#               sandbox can't stand in for its host yet; factory issue #12).
 #   vm_name, fqdn, svc_user, svc_uid, svc_gid
 #               what the sandbox VM pretends to be: its hostname and the
 #               service account IT would have written to /root/VM.set. These
