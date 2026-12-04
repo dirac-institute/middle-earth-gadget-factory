@@ -17,8 +17,11 @@ hand them out in later sessions.
   (`.../pulls/@ITEM_NUMBER@/reviews`) and inline comments
   (`.../pulls/@ITEM_NUMBER@/comments`). Feedback is anything without a
   `🤖` marker that is newer than the branch's last commit and the last
-  marked comment. Push the fixes to the same branch, then reply on the PR
-  saying what you changed (or why you didn't).
+  marked comment. Also bring the PR up to date: merge `main` in (never
+  rebase or force-push), resolve conflicts, retarget it to `main` if its
+  base branch is gone or merged, and fix what changes on `main` broke. Test
+  again after. Push to the same branch, then reply on the PR saying what you
+  changed (or why you didn't).
 - **If it is an issue:** check for an open PR for it already
   (`gh pr list -R @REPO@ --state open --search "@ITEM_NUMBER@ in:body"`). If
   an agent's PR exists, continue on its branch; if the maintainer has one,

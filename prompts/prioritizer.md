@@ -74,10 +74,18 @@ the maintainer, roughly in this order:
    by the importance of the issue the PR is for, plus its small cost;
 4. everything else, by value per unit of cost.
 
+**A stale PR is work, not a question.** Merge conflicts with `main`, a
+branch based on an old or already-merged branch, CI broken by changes on
+`main`, or a description that no longer matches the code: fixing these is
+part of the work the PR is for. Queue them at that work's priority, without
+asking the maintainer whether to. Don't refresh a PR the maintainer has
+said to close or set aside.
+
 An item is actionable if a coding agent can make real progress on it in one
 session without anything it can't get: no unanswered question to the
 maintainer, no access it lacks (other hosts, real secrets, hardware), no
-open PR already waiting only on the maintainer's review or merge.
+open PR already waiting only on the maintainer's review or merge (unless it
+has gone stale: see above).
 
 Cost each item: **S** (well under one session), **M** (about one session),
 **L** (more than one; say how to split it, and queue just the first part).
