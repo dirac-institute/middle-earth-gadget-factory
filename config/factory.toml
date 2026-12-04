@@ -14,7 +14,7 @@
 # The secrets directory, mounted read-only (host: /root/middle-earth-gadget-secrets).
 secrets_dir = "/secrets"
 # Logs, run records, the sandbox base image, scratch space.
-# (host: /var/lib/gadget-factory)
+# (host: /usr/local/opt/gadget-factory)
 state_dir = "/state"
 
 [schedule]

@@ -26,7 +26,7 @@ IMAGE=localhost/gadget-factory:latest
 # refreshes it (the old one stops working when it does).
 FACTORY_SECRETS="${FACTORY_SECRETS:-/root/middle-earth-gadget-secrets}"
 # Run logs, the work queue, the sandbox base image, VM scratch space.
-FACTORY_STATE="${FACTORY_STATE:-/var/lib/gadget-factory}"
+FACTORY_STATE="${FACTORY_STATE:-/usr/local/opt/gadget-factory}"
 # Named podman volume holding the agent container image(s).
 CONTAINERS_VOLUME=gadget-factory-containers
 

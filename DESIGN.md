@@ -32,7 +32,7 @@ in bounds. README.md covers running it.
  host (production VM: gadget)
  ┌───────────────────────────────────────────────────────────────────────┐
  │ /root/middle-earth-gadget-secrets  (plaintext, root-only)             │
- │ /var/lib/gadget-factory            (logs, queue, base image, scratch) │
+ │ /usr/local/opt/gadget-factory      (logs, queue, base image, scratch) │
  │                                                                       │
  │  controller container "gadget-factory"  (deploy/factory.sh start|stop)│
  │  ┌─────────────────────────────────────────────────────────────────┐  │

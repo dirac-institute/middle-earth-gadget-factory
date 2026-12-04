@@ -53,7 +53,7 @@ deploy/factory.sh ctl notify "hello"        # test Slack
 deploy/factory.sh ctl show-prompt coder     # see what an agent is told
 ```
 
-Each run's files are in `/var/lib/gadget-factory/runs/<date_time>/`:
+Each run's files are in `/usr/local/opt/gadget-factory/runs/<date_time>/`:
 `run.log` (the controller's account of the run, including each agent's
 final summary), `prioritizer-opening.jsonl`, `coder-N.jsonl` and
 `prioritizer-closing.jsonl` (full agent
@@ -63,7 +63,7 @@ console) and `prioritizer-*/out/queue.md`. Runs are kept 60 days.
 Follow a session while it runs:
 
 ```bash
-tail -f /var/lib/gadget-factory/runs/*/coder-1.jsonl
+tail -f /usr/local/opt/gadget-factory/runs/*/coder-1.jsonl
 ```
 
 ## Changing the factory
