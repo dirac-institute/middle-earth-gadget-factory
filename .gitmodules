@@ -1,0 +1,21 @@
+[submodule "service-repositories/idac-uw-dtn"]
+	path = service-repositories/idac-uw-dtn
+	url = git@github.com:dirac-institute/idac-uw-dtn.git
+[submodule "service-repositories/middle-earth-lsdb"]
+	path = service-repositories/middle-earth-lsdb
+	url = git@github.com:lincc-frameworks/middle-earth-lsdb.git
+[submodule "service-repositories/middle-earth-gpu"]
+	path = service-repositories/middle-earth-gpu
+	url = git@github.com:lincc-frameworks/middle-earth-gpu.git
+[submodule "service-repositories/middle-earth-gadget-monitor"]
+	path = service-repositories/middle-earth-gadget-monitor
+	url = git@github.com:dirac-institute/middle-earth-gadget-monitor.git
+[submodule "service-repositories/middle-earth-ztf"]
+	path = service-repositories/middle-earth-ztf
+	url = git@github.com:dirac-institute/middle-earth-ztf.git
+[submodule "service-repositories/middle-earth-postgres"]
+	path = service-repositories/middle-earth-postgres
+	url = git@github.com:dirac-institute/middle-earth-postgres.git
+[submodule "service-repositories/middle-earth-service-example"]
+	path = service-repositories/middle-earth-service-example
+	url = git@github.com:dirac-institute/middle-earth-service-example.git
