@@ -1,0 +1,154 @@
+# Factory configuration: everything that is not a secret.
+#
+# Secrets (tokens, keys) are never in this file or anywhere in git; they live
+# in the secrets directory named below (see SECRETS.md).
+#
+# Paths are as seen from INSIDE the controller container. deploy/factory.sh
+# mounts the host directories there; see its HOST_* settings to change where
+# they are on the host.
+#
+# TOML syntax: `key = value` lines grouped under [section] headers.
+# [[repos]] (double brackets) starts one entry of a list of repos.
+
+[paths]
+# The secrets directory, mounted read-only (host: /root/middle-earth-gadget-secrets).
+secrets_dir = "/secrets"
+# Logs, run records, the sandbox base image, scratch space.
+# (host: /var/lib/gadget-factory)
+state_dir = "/state"
+
+[schedule]
+# Local times of day (24-hour HH:MM) at which each kind of run starts.
+#
+# A work session: prioritize, coding sessions down the queue, then
+# prioritize again, so the queue you see during the day reflects the night's
+# work. Overnight, because it shares the maintainer's Claude usage (see
+# BACKLOG.md, "Running during the day").
+session_times = ["01:00"]
+# The prioritization agent alone, e.g. to pick up comments you made on the
+# queue during the day. None for now.
+prioritize_times = []
+# Check the logins and the disk, and post to Slack only if something needs
+# fixing: early enough in the day to fix it before the night's session.
+login_check_times = ["09:00"]
+# Only start a run up to this many minutes after its scheduled time. If the
+# container was stopped through that window, the run is skipped, not made up.
+start_window_minutes = 60
+# Wall-clock limit for one whole run (both prioritizations and all coding sessions).
+run_limit_minutes = 300
+# Don't start another coding session with less than this much time left.
+min_minutes_for_session = 60
+# At most this many coding sessions per run. Only one agent ever runs at a time.
+max_coding_sessions = 3
+
+[github]
+# The repository that holds this factory. The prioritization agent may open
+# PRs against it. Leave empty until it exists on GitHub.
+factory_repo = "dirac-institute/middle-earth-gadget-factory"
+# The issue (in factory_repo) where the controller publishes the work queue
+# the prioritization agent writes. Empty: the queue is only kept in the
+# run's log directory. (To be replaced by a kanban board; see BACKLOG.md.)
+queue_issue = "dirac-institute/middle-earth-gadget-factory#1"
+# The git author for agent commits.
+git_name = "Gadget factory agent"
+git_email = "gadget-factory@users.noreply.github.com"
+
+[slack]
+# Post a summary of each run (failures are always posted).
+post_run_summary = true
+
+[agent_runtime]
+# Which AI runtime runs the agents. "claude-code" is the only one so far; see
+# factory/providers/ to add another.
+provider = "claude-code"
+# Claude Code version installed in the agent image and the sandbox base image.
+# Pinned, so an update is a reviewed change: bump it here and redeploy.
+claude_code_version = "2.1.336"
+
+[agents.prioritizer]
+model = "opus"
+max_turns = 200
+time_limit_minutes = 45
+
+[agents.coder]
+model = "opus"
+max_turns = 600
+time_limit_minutes = 120
+
+[sandbox]
+# Upstream cloud image the sandbox base image is built from. Same OS release
+# as the production hosts.
+image_url = "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2"
+checksum_url = "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2.CHECKSUM"
+cpus = 2
+memory_mb = 4096
+# Size of the VM's disk. Space on the host is only used as the VM writes
+# (the base image is shared and never written; writes go to a temporary file
+# deleted when the VM exits).
+disk_gb = 20
+# Minutes to wait for a fresh VM to boot and answer SSH.
+boot_timeout_minutes = 10
+
+# Service repositories. One entry per repository.
+#
+#   name        short name, also the checkout directory (/root/<name>) in the VM
+#   github      owner/repo
+#   sandbox     true: coding agents may work on it in a sandbox VM.
+#               false: it is prioritized and costed, never worked on (the
+#               sandbox can't stand in for its host yet; see BACKLOG.md).
+#   vm_name, fqdn, svc_user, svc_uid, svc_gid
+#               what the sandbox VM pretends to be: its hostname and the
+#               service account IT would have written to /root/VM.set. These
+#               aren't secret. Copy them from the production host's VM.set
+#               where known; otherwise any consistent values will do, since
+#               nothing in the sandbox is shared with production.
+
+[[repos]]
+name = "middle-earth-gadget-monitor"
+github = "dirac-institute/middle-earth-gadget-monitor"
+sandbox = true
+vm_name = "gadget"
+fqdn = "gadget.astro.washington.edu"
+svc_user = "astro-gadget"
+svc_uid = 1734450
+svc_gid = 2121734450
+
+[[repos]]
+name = "middle-earth-service-example"
+github = "dirac-institute/middle-earth-service-example"
+sandbox = true
+vm_name = "example"
+fqdn = "example.astro.washington.edu"
+svc_user = "astro-example"
+svc_uid = 1900001
+svc_gid = 2100001
+
+[[repos]]
+name = "middle-earth-ztf"
+github = "dirac-institute/middle-earth-ztf"
+sandbox = true
+vm_name = "ztf"
+fqdn = "ztf.astro.washington.edu"
+svc_user = "astro-ztf"
+svc_uid = 1900002
+svc_gid = 2100002
+
+[[repos]]
+name = "middle-earth-lsdb"
+github = "lincc-frameworks/middle-earth-lsdb"
+sandbox = false
+
+[[repos]]
+name = "middle-earth-postgres"
+github = "dirac-institute/middle-earth-postgres"
+sandbox = false
+
+[[repos]]
+name = "middle-earth-gpu"
+github = "lincc-frameworks/middle-earth-gpu"
+sandbox = false
+
+[[repos]]
+name = "idac-uw-dtn"
+github = "dirac-institute/idac-uw-dtn"
+sandbox = false

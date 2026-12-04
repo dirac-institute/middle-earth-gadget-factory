@@ -1,0 +1,51 @@
+# The factory controller image: the one container that is the factory.
+#
+# Starting this container turns the factory on; stopping it turns the
+# factory off, and takes every agent with it, because everything an agent
+# runs in is a child of this container:
+#   - agent containers run in this container's own podman (podman inside
+#     podman), with their images stored in a volume;
+#   - sandbox VMs are qemu processes started by the controller.
+#
+# What it holds: Python and this repository (the controller code, prompts
+# and config, at /opt/factory), qemu for sandbox VMs, xorriso to make
+# cloud-init seed disks, ssh to talk to the VMs, and podman.
+#
+# Build and run it with deploy/factory.sh, not by hand.
+#
+# "FROM" picks the starting image; each "RUN" runs a command and saves the
+# result as a new layer; "COPY" adds files from the repo; "CMD" is what runs
+# when the container starts.
+
+FROM quay.io/rockylinux/rockylinux:10
+
+# qemu-kvm-core provides /usr/libexec/qemu-kvm; qemu-img makes and converts
+# VM disk images.
+RUN dnf install -y epel-release \
+ && dnf install -y python3 qemu-kvm-core qemu-img xorriso openssh-clients \
+        podman fuse-overlayfs git procps-ng \
+ && dnf clean all
+
+# Settings for running podman inside this container. Comments are in the files.
+COPY images/controller/containers.conf /etc/containers/containers.conf
+COPY images/controller/storage.conf /etc/containers/storage.conf
+
+# The factory itself. Only what's committed in the repo is used, so the
+# running factory is exactly a reviewed version of the repo, and agents
+# can't change it: their PRs take effect only when the maintainer rebuilds
+# this image.
+COPY bin /opt/factory/bin
+COPY factory /opt/factory/factory
+COPY config /opt/factory/config
+COPY prompts /opt/factory/prompts
+COPY templates /opt/factory/templates
+COPY images/agent /opt/factory/images/agent
+RUN ln -s /opt/factory/bin/factoryctl /usr/local/bin/factoryctl
+
+# Record which commit this image was built from (deploy/factory.sh passes it).
+ARG FACTORY_COMMIT=unknown
+LABEL factory.commit=$FACTORY_COMMIT
+ENV FACTORY_COMMIT=$FACTORY_COMMIT
+
+WORKDIR /opt/factory
+CMD ["factoryctl", "scheduler"]

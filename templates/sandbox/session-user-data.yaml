@@ -1,0 +1,66 @@
+#cloud-config
+# cloud-init settings for each sandbox session: they turn the shared base
+# image into a stand-in for one service's production host. The first line
+# above must stay exactly "#cloud-config".
+#
+# The controller (factory/agents.py, sandbox_user_data) replaces each
+# placeholder written as a NAME between two @ signs below:
+#   VM_NAME, FQDN                 the production host's short and full names
+#   SVC_USER, SVC_UID, SVC_GID    the service account IT provisions there
+#   SSH_PUBKEY                    a key made for this session only
+#   HTTPD_CONF                    templates/sandbox/httpd-host.conf, indented
+#
+# What the sandbox does and doesn't reproduce is listed in DESIGN.md,
+# "How close the sandbox is to production".
+
+hostname: @VM_NAME@
+fqdn: @FQDN@
+# Put "127.0.1.1 @FQDN@ @VM_NAME@" in /etc/hosts, so `hostname -f` works and
+# the service's own public name resolves to the sandbox itself, never to
+# the real host.
+manage_etc_hosts: true
+
+disable_root: false
+ssh_pwauth: false
+
+write_files:
+  - path: /root/.ssh/authorized_keys
+    permissions: "0600"
+    content: |
+      @SSH_PUBKEY@
+
+  # IT writes this file on every production VM; init.sh reads it.
+  - path: /root/VM.set
+    permissions: "0644"
+    content: |
+      set VM=@VM_NAME@
+      set VMUSER=@SVC_USER@
+      set VMUID=@SVC_UID@
+      set VMGID=@SVC_GID@
+      set VMGECOS="Sandbox stand-in for the @VM_NAME@ service account"
+
+  # The VM's reverse proxy (TLS on 443, forwarding to 127.0.0.1:8080), as IT
+  # sets it up on production, but with a self-signed certificate.
+  - path: /etc/httpd/conf.d/zz-sandbox-host.conf
+    permissions: "0644"
+    content: |
+@HTTPD_CONF@
+
+  - path: /etc/motd
+    permissions: "0644"
+    content: |
+      This is a factory SANDBOX VM standing in for @FQDN@.
+      It is thrown away, with everything on it, when the session ends.
+
+# Commands run once, late in the first boot, as root, in order.
+runcmd:
+  # The service account, as IT creates it on production.
+  - [groupadd, -g, "@SVC_GID@", "@SVC_USER@"]
+  - [useradd, -u, "@SVC_UID@", -g, "@SVC_GID@", -m, "@SVC_USER@"]
+  # Production mounts the service's NFS share here (secrets and data, owned
+  # by the service account, mode 700). The sandbox has an empty local
+  # directory instead; agents create stand-in secrets as SECRETS.md describes.
+  - [mkdir, -p, /service/shire, /local]
+  - [chown, "@SVC_USER@:@SVC_USER@", /service/shire]
+  - [chmod, "700", /service/shire]
+  - [systemctl, enable, --now, httpd]

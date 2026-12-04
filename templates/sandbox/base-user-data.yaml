@@ -1,0 +1,27 @@
+#cloud-config
+# cloud-init settings for the ONE boot that builds the sandbox base image
+# (factory/sandbox/base_image.py). The first line above must stay exactly
+# "#cloud-config": it is how cloud-init recognises this format.
+#
+# This boot only lets the controller in over SSH. The controller then
+# installs everything over SSH (so it sees each step's output and exit
+# status), wipes the per-machine identity, and powers the VM off. The disk
+# that is left becomes the base image every sandbox session starts from.
+#
+# The SSH_PUBKEY placeholder is replaced with a one-time key by the controller.
+
+# Let root log in with the key below (the cloud image disables root by default).
+disable_root: false
+ssh_pwauth: false
+
+# Grow the root partition and filesystem to fill the (resized) disk.
+growpart:
+  mode: auto
+  devices: ["/"]
+resize_rootfs: true
+
+write_files:
+  - path: /root/.ssh/authorized_keys
+    permissions: "0600"
+    content: |
+      @SSH_PUBKEY@

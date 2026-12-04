@@ -1,0 +1,92 @@
+# What factory agents are allowed to decide on their own.
+#
+# THIS IS THE ONLY PLACE THIS POLICY IS WRITTEN DOWN. Nothing else in the
+# factory (prompts, settings, scripts) repeats it; they all read it from here:
+#
+#   - factory/autonomy.py turns each flag into prompt text, which
+#     factory/prompts.py inserts into every agent's prompt where the
+#     @AUTONOMY@ placeholder is;
+#   - it also turns each flag into Claude Code "deny" rules, which block the
+#     matching commands in every agent session.
+#
+#   - and it turns each flag's block_patterns into a guard that Claude Code
+#     runs before every shell command (images/agent/agent-entry.py, "guard"),
+#     which refuses matching commands with block_message.
+#
+# The deny rules and the guard catch the obvious ways to break the policy,
+# not every conceivable one: agents act as the maintainer's GitHub account,
+# so GitHub itself can't tell an agent's merge from the maintainer's (see
+# DESIGN.md, "Guardrails"). Pushing straight to main IS stopped by GitHub,
+# for everyone, by the repository rulesets.
+#
+# To change the policy, change a flag below and redeploy the factory
+# container.
+#
+# TOML syntax: `key = value` lines, grouped under [section] headers.
+# `true`/`false` are booleans; text in triple quotes may span several lines.
+
+[merge]
+# May an agent merge a pull request (or push directly to a default branch)?
+allowed = false
+# Prompt text used when allowed = false.
+denied_text = """
+You never merge pull requests, and never push to a repository's default
+branch (main). Every change goes through a pull request that the maintainer
+reviews and merges by hand. Don't close or delete issues, PRs or branches
+you didn't create, either.
+"""
+# Prompt text used when allowed = true.
+allowed_text = """
+You may merge a pull request once its checks pass and it has an approving
+review from the maintainer.
+"""
+# Commands blocked when allowed = false (Claude Code permission rule syntax).
+deny_rules = [
+    "Bash(gh pr merge:*)",
+    "Bash(gh pr close:*)",
+    "Bash(gh issue close:*)",
+    "Bash(gh issue delete:*)",
+    "Bash(gh repo delete:*)",
+    "Bash(gh repo edit:*)",
+    "Bash(gh ruleset:*)",
+    "Bash(git push origin main:*)",
+    "Bash(git push origin HEAD:main:*)",
+    "Bash(git push --force:*)",
+    "Bash(git push -f:*)",
+]
+# Python regular expressions, searched for anywhere in each shell command an
+# agent runs (when allowed = false). They catch merges made without
+# `gh pr merge`: through the REST API, through GraphQL, or by auto-merge.
+block_patterns = [
+    '\bgh\s+pr\s+merge\b',
+    '/pulls/\d+/merge\b',
+    '/pulls/\$\{?\w+\}?/merge\b',
+    '\bmergePullRequest\b',
+    '\benablePullRequestAutoMerge\b',
+    '\bgh\s+pr\s+review\b[^|;&]*--approve',
+]
+# What the agent is told when the guard refuses a command.
+block_message = """
+Blocked by the factory's policy (config/autonomy.toml): agents don't merge
+or approve pull requests. Push your branch, open or update the PR, and
+leave the review and merge to the maintainer.
+"""
+
+[deploy]
+# May an agent deploy to a production host?
+#
+# Agents never get a route to production either way: coding agents work in a
+# sandbox VM, and the prioritization agent in a container with no access to
+# the host. This flag only sets what agents are told.
+allowed = false
+denied_text = """
+You never deploy to production. Deploying happens only by hand, by the
+maintainer, after a PR is merged. Deploying inside your sandbox VM, which
+is a stand-in for the production host, is expected and is not "deploying" in
+this sense.
+"""
+allowed_text = """
+You may deploy a merged change to its production host by following that
+repository's DEPLOY.md.
+"""
+deny_rules = []
