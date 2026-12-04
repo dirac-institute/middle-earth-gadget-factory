@@ -91,6 +91,10 @@ A **work session** (nightly):
    works; the Claude login works (a one-line session in an agent
    container); there is enough free disk. If not, Slack gets a message
    saying what is wrong and exactly how to fix it, and the run stops.
+   It also checks that every repo coding agents work on has a ruleset on
+   its default branch (no deletion, no force-push, PRs only) that the
+   token's user can't bypass. A repo without one is reported the same way
+   and skipped by coding sessions; the run goes on without it.
 2. **Prioritize (opening).** The prioritization agent reads every repo's
    issues and PRs, the maintainer's comments on the queue issue, and
    earlier run summaries. It ranks and costs the work and writes
@@ -217,7 +221,7 @@ so in their PRs. GPU, DTN, LSDB and Postgres are left for later (factory issue #
 
 | Rule | Enforced by (automation) | Also stated in |
 |---|---|---|
-| Agents don't push to `main` | Repository rulesets: every change to `main` goes through a PR (for everyone), no force-push, no deletion. The token has no Administration permission, so it can't change them | prompts, from `config/autonomy.toml` |
+| Agents don't push to `main` | Repository rulesets: every change to `main` goes through a PR (for everyone), no force-push, no deletion. The token has no Administration permission, so it can't change them. The preflight checks each workable repo has them, and coding agents skip a repo that doesn't | prompts, from `config/autonomy.toml` |
 | Agents don't merge or approve PRs | Two layers, both generated from `config/autonomy.toml`: Claude Code deny rules (`gh pr merge`, ...) and a guard hook run before every shell command that refuses merges by any obvious route (`gh pr merge`, REST `/pulls/N/merge`, GraphQL `mergePullRequest`, auto-merge, `gh pr review --approve`). Not airtight: see "Known gaps" | prompts, and the guard's refusal message |
 | Agents don't deploy to production | No agent has a route or credentials to a production host: coders are in a VM; the prioritizer is in a container with only GitHub/Slack/AI tokens; no host SSH keys exist in either | prompts, from `config/autonomy.toml` |
 | Coding happens in a sandbox | The controller only starts coding agents inside a fresh workspace (a VM, or for the factory repo a container), launched by code, with the agent started inside it | `prompts/workspaces/` |

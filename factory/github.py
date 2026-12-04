@@ -1,14 +1,16 @@
 """The few GitHub API calls the controller itself makes.
 
-Agents use `gh` directly; the controller only checks the token, looks up
-what a queue entry is, publishes the queue and run summaries, and checks
-factory PRs against the policy (cycle.check_policy_files). Plain
-urllib, so the controller needs no extra packages.
+Agents use `gh` directly; the controller only checks the token and each
+repo's branch rules, looks up what a queue entry is, publishes the queue
+and run summaries, and checks factory PRs against the policy
+(cycle.check_policy_files). Plain urllib, so the controller needs no extra
+packages.
 """
 from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 API = "https://api.github.com"
@@ -65,6 +67,21 @@ class GitHub:
         """Open PRs, most recently updated first (up to 100)."""
         return self._call("GET", f"/repos/{repo}/pulls?state=open&sort=updated"
                                  "&direction=desc&per_page=100")
+
+    def default_branch(self, repo: str) -> str:
+        return self._call("GET", f"/repos/{repo}")["default_branch"]
+
+    def branch_rules(self, repo: str, branch: str) -> list[dict]:
+        """The active ruleset rules that apply to a branch (up to 100).
+
+        Each is {"type": ..., "ruleset_id": ..., ...}. Needs only Metadata: read.
+        """
+        return self._call("GET", f"/repos/{repo}/rules/branches/"
+                                 f"{urllib.parse.quote(branch, safe='')}?per_page=100")
+
+    def ruleset(self, repo: str, ruleset_id: int) -> dict:
+        """One ruleset, including "current_user_can_bypass" for the token's user."""
+        return self._call("GET", f"/repos/{repo}/rulesets/{ruleset_id}")
 
     def pull_files(self, repo: str, number: int) -> list[str]:
         """Paths a PR changes (up to 300, GitHub's limit for this call)."""

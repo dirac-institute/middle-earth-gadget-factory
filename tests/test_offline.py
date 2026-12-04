@@ -27,6 +27,17 @@ def login(access):
                                          "expiresAt": 0, "refreshTokenExpiresAt": 4102444800000}})
 
 
+def protected_github(unprotected=(), bypass="never"):
+    """A fake GitHub client where every repo's main has the ruleset, except `unprotected`."""
+    gh = mock.MagicMock()
+    gh.whoami.return_value = "someone"
+    gh.default_branch.return_value = "main"
+    full = [{"type": t, "ruleset_id": 7} for t in cycle.REQUIRED_RULES]
+    gh.branch_rules.side_effect = lambda repo, branch: [] if repo in unprotected else full
+    gh.ruleset.return_value = {"id": 7, "current_user_can_bypass": bypass}
+    return gh
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -209,8 +220,7 @@ class TestRun(Base):
 
     def test_full_run(self):
         self.sandboxed, self.calls, self.refreshes = [], [], 0
-        gh = mock.MagicMock()
-        gh.whoami.return_value = "someone"
+        gh = protected_github()
         gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
         gh.open_pulls.return_value = []
         self.cfg.max_coding_sessions = 3
@@ -264,6 +274,8 @@ class TestRun(Base):
         self.assertIn("ctl login", post.call_args[0][1])
         self.assertIn("on hold", post.call_args[0][1])
         gh.set_issue_body.assert_not_called()
+        gh.branch_rules.side_effect = protected_github().branch_rules.side_effect
+        gh.ruleset.return_value = {"current_user_can_bypass": "never"}
 
         # Fixed: the next check says so, once.
         def ok(cfg, *, transcript, **kw):
@@ -277,6 +289,45 @@ class TestRun(Base):
             cycle.run(self.cfg, "login-check")
         self.assertEqual(post.call_count, 1)
         self.assertIn("works again", post.call_args[0][1])
+
+    def test_unprotected_repo_is_skipped_and_reported_once(self):
+        def ok(cfg, *, transcript, **kw):
+            transcript.write_text(RESULT.format(json.dumps("OK")))
+            return 0
+        self.sandboxed = []
+        ztf = "dirac-institute/middle-earth-ztf"
+        gh = protected_github(unprotected={ztf})
+        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
+        with mock.patch("factory.containers.run_agent", ok), \
+             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
+             mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post") as post:
+            cycle.run(self.cfg, item=ztf + "#12")
+            cycle.run(self.cfg, item="dirac-institute/middle-earth-service-example#5")
+        # Repos no coding agent works on aren't checked.
+        checked = {c[0][0] for c in gh.branch_rules.call_args_list}
+        self.assertNotIn("lincc-frameworks/middle-earth-gpu", checked)
+        self.assertIn("dirac-institute/middle-earth-gadget-factory", checked)
+        # The unprotected repo gets no session; the other one does.
+        self.assertEqual(self.sandboxed, [("middle-earth-service-example", "coder-1")])
+        needs = [c[0][1] for c in post.call_args_list if "needs you" in c[0][1]]
+        self.assertEqual(len(needs), 1)
+        self.assertIn(ztf, needs[0])
+        self.assertIn("pull_request", needs[0])
+
+        # Protected now: said once, and it's worked on again.
+        gh.branch_rules.side_effect = protected_github().branch_rules.side_effect
+        with mock.patch("factory.containers.run_agent", ok), \
+             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
+             mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post") as post:
+            cycle.run(self.cfg, item=ztf + "#12")
+        self.assertEqual(self.sandboxed[-1], ("middle-earth-ztf", "coder-1"))
+        texts = [c[0][1] for c in post.call_args_list]
+        self.assertEqual(len([t for t in texts if "protected again" in t]), 1)
+        self.assertFalse([t for t in texts if "needs you" in t])
 
     def test_unusable_refreshed_login_is_not_saved(self):
         def broken(cfg, *, transcript, state_dir, **kw):
@@ -294,6 +345,38 @@ class TestRun(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRulesetCheck(unittest.TestCase):
+    """What counts as a protected default branch."""
+    REPO = "o/r"
+
+    def test_full_ruleset_passes(self):
+        self.assertEqual(cycle.ruleset_problem(protected_github(), self.REPO), "")
+
+    def test_missing_rule_fails(self):
+        gh = protected_github()
+        gh.branch_rules.side_effect = lambda repo, branch: [
+            {"type": "deletion", "ruleset_id": 7}, {"type": "pull_request", "ruleset_id": 7}]
+        problem = cycle.ruleset_problem(gh, self.REPO)
+        self.assertIn("non_fast_forward", problem)
+        self.assertNotIn("deletion", problem)
+
+    def test_ruleset_the_token_can_bypass_fails(self):
+        self.assertIn("pull_request", cycle.ruleset_problem(protected_github(bypass="always"), self.REPO))
+        self.assertEqual(cycle.ruleset_problem(protected_github(bypass="pull_requests_only"),
+                                               self.REPO), "")
+
+    def test_api_error_fails(self):
+        gh = protected_github()
+        gh.branch_rules.side_effect = cycle.GitHubError("GET ...: HTTP 403")
+        self.assertIn("couldn't check", cycle.ruleset_problem(gh, self.REPO))
+
+    def test_other_default_branch_is_checked(self):
+        gh = protected_github()
+        gh.default_branch.return_value = "trunk"
+        cycle.ruleset_problem(gh, self.REPO)
+        gh.branch_rules.assert_called_once_with(self.REPO, "trunk")
 
 
 class TestPolicyCheck(Base):

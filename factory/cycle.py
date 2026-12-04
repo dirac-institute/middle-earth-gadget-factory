@@ -14,7 +14,10 @@ and, by hand only, a coding session on one named item (`--item`).
 
 Every run starts with the preflight: secrets present, GitHub token works,
 AI login works, enough disk. Anything wrong goes to Slack (once, then a
-daily reminder) and stops the run.
+daily reminder) and stops the run. It also checks that each repo's default
+branch is protected by a ruleset (for repos coding agents work on); a repo
+that isn't is reported the same way, and coding agents skip it, but the
+run goes on.
 
 Only one run happens at a time (a lock file), and within a run only one
 agent runs at a time: everything here is sequential.
@@ -49,6 +52,11 @@ STOP_RESULTS = {"blocked"}
 # Keys for notify.needs_human, so each problem is reported once (plus a
 # daily reminder) rather than at every check.
 LOGIN = "claude-login"
+RULESET = "ruleset-"     # + the repo's owner/name
+
+# The rules a repo's default branch must have (deploy/github-ruleset-main.json):
+# no deletion, no force-push, changes only by pull request.
+REQUIRED_RULES = ("deletion", "non_fast_forward", "pull_request")
 
 
 class RunAborted(Exception):
@@ -172,8 +180,49 @@ def preflight(ctx: agents.RunContext) -> GitHub:
     # Warnings: the run goes ahead, but a person should act soon.
     for warning in provider.credential_problems(secrets):
         notify.needs_human(secrets, warning, provider.refresh_instructions(), key=LOGIN + "-expiry")
+    check_rulesets(ctx, gh)
     log.info("preflight ok")
     return gh
+
+
+def check_rulesets(ctx: agents.RunContext, gh: GitHub) -> None:
+    """Find repos whose default branch isn't protected; record them in ctx.unprotected.
+
+    Agents act as the maintainer's account, so the ruleset is what stops
+    them pushing to main. Each problem is reported (once, then daily) and
+    the repo is left out of coding sessions until it's fixed. Repos no
+    coding agent works on (workspace "none") aren't checked.
+    """
+    ctx.unprotected = set()
+    for repo in [r for r in ctx.cfg.repos if r.workable]:
+        problem = ruleset_problem(gh, repo.github)
+        key = RULESET + repo.github.lower()
+        if problem:
+            ctx.unprotected.add(repo.github.lower())
+            notify.needs_human(
+                ctx.secrets, f"{repo.github}: {problem}; coding agents won't work on it",
+                "add the ruleset as README.md (\"Protecting a repository\") describes", key=key)
+        else:
+            notify.resolved(ctx.secrets, key,
+                            f"{repo.github}'s default branch is protected again.")
+
+
+def ruleset_problem(gh: GitHub, repo: str) -> str:
+    """What's wrong with a repo's default-branch protection, or "" if nothing."""
+    try:
+        branch = gh.default_branch(repo)
+        rules = gh.branch_rules(repo, branch)
+        # A rule the token's user can always bypass doesn't stop the agents
+        # ("pull_requests_only" bypass still blocks direct pushes).
+        bypassable = {rid for rid in {r.get("ruleset_id") for r in rules if r.get("ruleset_id")}
+                      if gh.ruleset(repo, rid).get("current_user_can_bypass") == "always"}
+    except GitHubError as e:
+        return f"couldn't check its branch rules ({e})"
+    have = {r.get("type") for r in rules if r.get("ruleset_id") not in bypassable}
+    missing = [t for t in REQUIRED_RULES if t not in have]
+    if missing:
+        return f"`{branch}` lacks the ruleset rule(s) {', '.join(missing)}"
+    return ""
 
 
 # ── prioritize ────────────────────────────────────────────────────────────────
@@ -280,6 +329,9 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
         repo = cfg.repo(entry.repo)
         if repo is None or not repo.workable:
             log.info("skipping %s: coding agents can't work on that repo", entry.ref)
+            continue
+        if repo.github.lower() in ctx.unprotected:
+            log.warning("skipping %s: its default branch isn't protected by a ruleset", entry.ref)
             continue
         try:
             item = gh.item(entry.repo, entry.number)
