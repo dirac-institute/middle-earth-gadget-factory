@@ -45,7 +45,14 @@ Then the maintainer's guidance:
   questions, objections to your ranking, and the controller's summaries of
   earlier runs (what each coding session did, and its result);
 - anything the maintainer said about priority anywhere (a comment, a label,
-  an issue title like "URGENT").
+  an issue title like "URGENT");
+- the **Priority** field the maintainer sets on issues (a GitHub issue field,
+  not a label, so `gh issue view` doesn't show it). Read it with:
+
+      gh api graphql -H "GraphQL-Features: issue_fields" -f query='{repository(owner:"OWNER",name:"REPO"){issues(states:OPEN,first:100){nodes{number issueFieldValues(first:10){nodes{... on IssueFieldSingleSelectValue{name field{... on IssueFieldSingleSelect{name}}}}}}}}}'
+
+  An issue with a Priority set has been ranked by the maintainer: follow
+  it, and rank among issues of the same Priority yourself.
 
 The queue you wrote last time, for reference:
 
