@@ -79,4 +79,10 @@ runcmd:
   - [mkdir, -p, /service/shire, /local]
   - [chown, "@SVC_USER@:@SVC_USER@", /service/shire]
   - [chmod, "700", /service/shire]
+  # A self-signed certificate for the service's name, where production has
+  # its real one. (Rocky only makes one by itself when the stock ssl.conf,
+  # replaced above, asks for it.)
+  - [openssl, req, -x509, -newkey, "rsa:2048", -nodes, -days, "30",
+     -subj, "/CN=@FQDN@", -addext, "subjectAltName=DNS:@FQDN@",
+     -keyout, /etc/pki/tls/private/localhost.key, -out, /etc/pki/tls/certs/localhost.crt]
   - [systemctl, enable, --now, httpd]
