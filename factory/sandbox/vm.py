@@ -126,11 +126,15 @@ class SandboxVM:
             raise SandboxError(f"cloud-init failed in {self.name}:\n{r.stdout}{r.stderr}")
         log.info("VM %s is up", self.name)
 
-    def shutdown(self, timeout_s: int = 300) -> bool:
-        """Clean poweroff from inside. True if qemu exited by itself."""
+    def shutdown(self, timeout_s: int = 300, command: str = "systemctl poweroff") -> bool:
+        """Clean poweroff from inside. True if qemu exited by itself.
+
+        `command` must end by powering the VM off.
+        """
         if not self.proc or self.proc.poll() is not None:
             return True
-        self.ssh("systemctl poweroff", check=False, timeout=15)
+        # The connection drops as the VM goes down, so its status means nothing.
+        self.ssh(command, check=False, timeout=60)
         try:
             self.proc.wait(timeout=timeout_s)
             return True

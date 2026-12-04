@@ -45,11 +45,16 @@ STEPS = [
     "CLAUDE_CODE_VERSION={version} bash /root/install-agent-tools.sh",
     "rm -f /root/install-agent-tools.sh",
     "dnf clean all",
-    # Forget this machine, so every session boots as a new one.
-    "cloud-init clean --logs --machine-id --seed",
-    "rm -f /etc/ssh/ssh_host_* /root/.ssh/authorized_keys",
     "fstrim -av",   # free the space of deleted files, so the image compresses well
 ]
+
+# Run last, as one command that ends by powering off: it deletes the SSH
+# key we got in with, so nothing can come after it. It makes the VM forget
+# its identity (cloud-init state, machine-id, SSH host keys), so every
+# session boots from the image as a new machine.
+FORGET_AND_POWER_OFF = ("cloud-init clean --logs --machine-id --seed"
+                        " && rm -f /etc/ssh/ssh_host_* /root/.ssh/authorized_keys"
+                        " && sync && systemctl poweroff")
 
 
 def _upstream_sha256(cfg: Config) -> str:
@@ -63,7 +68,7 @@ def _upstream_sha256(cfg: Config) -> str:
 def _inputs_hash(cfg: Config, upstream_sha: str) -> str:
     h = hashlib.sha256()
     for part in (upstream_sha, cfg.claude_code_version, str(cfg.sandbox["disk_gb"]),
-                 "\n".join(STEPS), "\n".join(HOST_PACKAGES)):
+                 "\n".join(STEPS), FORGET_AND_POWER_OFF, "\n".join(HOST_PACKAGES)):
         h.update(part.encode() + b"\0")
     h.update(INSTALL_TOOLS.read_bytes())
     return h.hexdigest()[:12]
@@ -118,7 +123,8 @@ def ensure(cfg: Config) -> Path:
                 r = vm.ssh(step, check=False, timeout=3600)
                 if r.returncode != 0:
                     raise SandboxError(f"base image step failed: {step}\n{r.stdout[-3000:]}{r.stderr[-3000:]}")
-            if not vm.shutdown():
+            log.info("base image: %s", FORGET_AND_POWER_OFF)
+            if not vm.shutdown(command=FORGET_AND_POWER_OFF):
                 raise SandboxError("base image VM didn't power off")
 
         # Compress into the final image (and drop the space the build freed).
