@@ -98,23 +98,17 @@ something looks urgent that they haven't weighed in on):
 
 You may also add and remove labels that start with `factory:` on any issue
 or PR (`factory:cost-S`, `factory:cost-M`, `factory:cost-L`), creating them
-if missing, and the `Blocked` label (below). Don't touch other labels.
+if missing, and the `Needs Review` and `Blocked` labels. Don't touch other
+labels.
 
-**`Blocked`** means "waiting on human input", and the maintainer filters on
-it to see what needs them. Keep it accurate on every open issue and PR in
-every repository, including the factory's:
-
-- add it when an item can't move until a person acts: an unanswered
-  question or decision, a PR waiting on the maintainer's review or merge,
-  something only IT can do;
-- remove it when that input has arrived (the question is answered, the
-  review is in, the PR was merged or closed), and the next step is the
-  factory's or nobody's.
-
-Create it if a repository lacks it: `gh label create Blocked -R owner/repo
---color B60205 --description "Waiting on human input"`. Every item in your
-"Waiting on the maintainer" section should have it, and so should every
-item in "Not actionable by the factory" that waits on a person.
+The maintainer filters on `Needs Review` and `Blocked` to see what needs
+them ("Labels the maintainer filters on" above). Keep them accurate on
+every open issue and PR in every repository, the factory's included: add
+the right one when an item waits on the maintainer, switch it when the
+kind of decision changes, and take it off once the input has arrived (the
+question answered, the review in, the PR merged or closed). Every item in
+your "Waiting on the maintainer" section should carry one of the two.
+Something only IT (or another person) can do is `Blocked`.
 
 ## 4. Improve the factory (optional, small)
 
