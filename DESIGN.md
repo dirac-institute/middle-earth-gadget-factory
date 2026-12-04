@@ -32,7 +32,7 @@ in bounds. README.md covers running it.
  host (production VM: gadget)
  ┌───────────────────────────────────────────────────────────────────────┐
  │ /root/middle-earth-gadget-secrets  (plaintext, root-only)             │
- │ /var/lib/gadget-factory            (logs, queue, base image, scratch) │
+ │ /usr/local/opt/gadget-factory      (logs, queue, base image, scratch) │
  │                                                                       │
  │  controller container "gadget-factory"  (deploy/factory.sh start|stop)│
  │  ┌─────────────────────────────────────────────────────────────────┐  │
@@ -195,7 +195,8 @@ same versions as the agent container, from the same install script.
 | OS | Rocky Linux 10 | same (GenericCloud image) |
 | Hostname, FQDN, `/root/VM.set`, service account | IT-provisioned | same values (from `config/factory.toml`) |
 | podman, podman-compose | installed | installed |
-| Reverse proxy | Apache, Let's Encrypt cert (mod_md) | Apache, self-signed cert |
+| Reverse proxy | Apache, Let's Encrypt cert (mod_md), PACS `ssl.conf` | Apache, self-signed cert, the same `ssl.conf` |
+| SELinux, timezone | permissive, America/Los_Angeles | same |
 | Repo checkout | `/root/<repo>` | same |
 | `/service/shire` | NFS share, root_squash, real secrets | empty local dir; agent makes stand-in secrets |
 | Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable as from production |
@@ -205,7 +206,7 @@ same versions as the agent container, from the same install script.
 The gadget monitor, service example and ZTF archive can be built, deployed
 and exercised end to end this way. Some parts (gadget-monitor's SSH checks
 of other hosts, real backups to NFS) can't be, and agents are told to say
-so in their PRs. GPU, DTN, LSDB and Postgres are left for later (BACKLOG.md).
+so in their PRs. GPU, DTN, LSDB and Postgres are left for later (factory issue #12).
 
 ## Guardrails
 
@@ -228,7 +229,7 @@ repo's `main` (README, "Protecting a repository"; done for all
 dirac-institute repos), and a fine-grained token without Administration
 permission (done).
 
-Known gaps (each is in BACKLOG.md):
+Known gaps (each is an issue in the factory repo):
 
 - **Merging is blocked on the agent's side only.** Agents act as the
   maintainer's GitHub account, so GitHub can't tell their merge from the

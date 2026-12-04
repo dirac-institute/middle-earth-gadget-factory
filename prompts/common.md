@@ -50,6 +50,26 @@ mostly don't know other languages. Write so they can follow it:
 - Commit messages: a one-line subject saying what changed, then a short body
   saying how and why.
 
+## Labels the maintainer filters on
+
+Two labels say an item is waiting on the maintainer, and which kind of
+attention it needs. An item has at most one of them.
+
+- **`Needs Review`**: code exists, and what's waiting is an implementation
+  decision: reviewing or merging it, or a question about how the code
+  does something.
+- **`Blocked`**: a conceptual or major decision is waiting: what to build,
+  whether to build it, which approach. Code may or may not exist yet. If
+  it does, it's Blocked only when the decision is fairly likely to be
+  taken and would mean deleting most of that code; otherwise it's
+  Needs Review.
+
+Neither applies when the next step is the factory's, or nobody's. If a
+repository lacks one, create it: `gh label create "Needs Review" --color
+FBCA04 --description "Code exists; waiting on review or an implementation
+decision"`, or `gh label create Blocked --color B60205 --description
+"Waiting on a conceptual or major decision"` (with `-R owner/repo`).
+
 ## Finishing
 
 End with a short plain-text summary as your last message: what you did, links

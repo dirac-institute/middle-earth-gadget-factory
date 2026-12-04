@@ -26,7 +26,7 @@ IMAGE=localhost/gadget-factory:latest
 # refreshes it (the old one stops working when it does).
 FACTORY_SECRETS="${FACTORY_SECRETS:-/root/middle-earth-gadget-secrets}"
 # Run logs, the work queue, the sandbox base image, VM scratch space.
-FACTORY_STATE="${FACTORY_STATE:-/var/lib/gadget-factory}"
+FACTORY_STATE="${FACTORY_STATE:-/usr/local/opt/gadget-factory}"
 # Named podman volume holding the agent container image(s).
 CONTAINERS_VOLUME=gadget-factory-containers
 
@@ -57,12 +57,15 @@ start() {
     # --privileged: needed for podman inside the container (agent containers)
     #   and gives it /dev/kvm for qemu. The controller is trusted code; the
     #   agents it starts are not, and never get these privileges.
+    # --init: run a tiny init as process 1, which passes on stop signals and
+    #   cleans up finished child processes (qemu, ssh, podman) for us.
     # --tz=local: schedule times in config/factory.toml are host local time.
     # --restart=unless-stopped: comes back after a host reboot, unless it
     #   was stopped on purpose (needs podman-restart.service enabled).
     # --shm-size: /dev/shm is where secrets are staged in memory.
     podman run -d --name "$NAME" --hostname "$NAME" \
         --privileged \
+        --init \
         --tz=local \
         --restart=unless-stopped \
         --shm-size=256m \
@@ -86,9 +89,22 @@ case "${1:-}" in
     stop)    stop ;;
     restart) stop; start ;;
     status)
-        podman ps -a --filter "name=^$NAME\$" --format '{{.Names}}  {{.Status}}  image commit: {{index .Labels "factory.commit"}}'
+        if podman container exists "$NAME"; then
+            podman inspect "$NAME" --format '{{.Name}}  {{.State.Status}} since {{.State.StartedAt}}  commit {{index .Config.Labels "factory.commit"}}'
+        else
+            echo "$NAME is not running"
+        fi
         ;;
     logs)    podman logs -f "$NAME" ;;
-    ctl)     shift; podman exec -it "$NAME" factoryctl "$@" ;;
+    ctl)
+        shift
+        # -t (a terminal) only when we have one: interactive commands like
+        # `ctl login` need it, and scripts or pipes can't provide it.
+        if [ -t 0 ]; then
+            podman exec -it "$NAME" factoryctl "$@"
+        else
+            podman exec -i "$NAME" factoryctl "$@"
+        fi
+        ;;
     *)       sed -n '2,15p' "$0"; exit 2 ;;
 esac

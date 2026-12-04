@@ -158,12 +158,20 @@ def _container_session(ctx: RunContext, label: str, agent_dir: Path, names: list
     return status
 
 
-def sandbox_user_data(repo: Repo) -> str:
-    httpd = seed.template("httpd-host.conf", FQDN=repo.fqdn)
-    indented = "\n".join("      " + line if line else "" for line in httpd.splitlines())
-    return seed.template("session-user-data.yaml", VM_NAME=repo.vm_name, FQDN=repo.fqdn,
-                         SVC_USER=repo.svc_user, SVC_UID=str(repo.svc_uid),
-                         SVC_GID=str(repo.svc_gid), HTTPD_CONF=indented)
+def _indent(text: str) -> str:
+    """Indent a file for a YAML block (`content: |`) in cloud-init's write_files."""
+    return "\n".join("      " + line if line else "" for line in text.splitlines())
+
+
+def sandbox_user_data(cfg: Config, repo: Repo) -> str:
+    selinux = cfg.sandbox.get("selinux", "permissive")
+    return seed.template(
+        "session-user-data.yaml", VM_NAME=repo.vm_name, FQDN=repo.fqdn,
+        SVC_USER=repo.svc_user, SVC_UID=str(repo.svc_uid), SVC_GID=str(repo.svc_gid),
+        HTTPD_CONF=_indent(seed.template("httpd-host.conf", FQDN=repo.fqdn)),
+        HTTPD_SSL_CONF=_indent(seed.template("httpd-ssl.conf")),
+        TIMEZONE=cfg.sandbox.get("timezone", "America/Los_Angeles"),
+        SELINUX=selinux, SETENFORCE="1" if selinux == "enforcing" else "0")
 
 
 def open_sandbox(cfg: Config, repo: Repo, name: str, keep_console: Path | None = None) -> SandboxVM:
@@ -172,7 +180,7 @@ def open_sandbox(cfg: Config, repo: Repo, name: str, keep_console: Path | None =
         name=name, disk=base_image.ensure(cfg),
         session_dir=Path(tempfile.mkdtemp(prefix=f"{name}-", dir="/dev/shm")),
         scratch_dir=cfg.state("scratch"), cpus=cfg.sandbox["cpus"],
-        memory_mb=cfg.sandbox["memory_mb"], user_data=sandbox_user_data(repo),
+        memory_mb=cfg.sandbox["memory_mb"], user_data=sandbox_user_data(cfg, repo),
         boot_timeout_s=cfg.sandbox["boot_timeout_minutes"] * 60, keep_console=keep_console)
 
 

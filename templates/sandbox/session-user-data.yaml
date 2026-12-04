@@ -8,7 +8,9 @@
 #   VM_NAME, FQDN                 the production host's short and full names
 #   SVC_USER, SVC_UID, SVC_GID    the service account IT provisions there
 #   SSH_PUBKEY                    a key made for this session only
-#   HTTPD_CONF                    templates/sandbox/httpd-host.conf, indented
+#   HTTPD_CONF, HTTPD_SSL_CONF    templates/sandbox/httpd-host.conf and
+#                                 httpd-ssl.conf, indented
+#   TIMEZONE, SELINUX             from [sandbox] in config/factory.toml
 #
 # What the sandbox does and doesn't reproduce is listed in DESIGN.md,
 # "How close the sandbox is to production".
@@ -19,6 +21,9 @@ fqdn: @FQDN@
 # the service's own public name resolves to the sandbox itself, never to
 # the real host.
 manage_etc_hosts: true
+
+# Production hosts keep local (Pacific) time; logs and cron times match.
+timezone: @TIMEZONE@
 
 disable_root: false
 ssh_pwauth: false
@@ -46,6 +51,13 @@ write_files:
     content: |
 @HTTPD_CONF@
 
+  # Apache's global TLS settings as on production, replacing mod_ssl's file
+  # (which would add a default HTTPS site that production doesn't have).
+  - path: /etc/httpd/conf.d/ssl.conf
+    permissions: "0644"
+    content: |
+@HTTPD_SSL_CONF@
+
   - path: /etc/motd
     permissions: "0644"
     content: |
@@ -54,6 +66,10 @@ write_files:
 
 # Commands run once, late in the first boot, as root, in order.
 runcmd:
+  # SELinux in the mode production hosts use (IT builds them "permissive":
+  # violations are logged, not blocked). Now, and after any reboot.
+  - [sed, -i, "s/^SELINUX=.*/SELINUX=@SELINUX@/", /etc/selinux/config]
+  - [sh, -c, "setenforce @SETENFORCE@ || true"]
   # The service account, as IT creates it on production.
   - [groupadd, -g, "@SVC_GID@", "@SVC_USER@"]
   - [useradd, -u, "@SVC_UID@", -g, "@SVC_GID@", -m, "@SVC_USER@"]
@@ -63,4 +79,10 @@ runcmd:
   - [mkdir, -p, /service/shire, /local]
   - [chown, "@SVC_USER@:@SVC_USER@", /service/shire]
   - [chmod, "700", /service/shire]
+  # A self-signed certificate for the service's name, where production has
+  # its real one. (Rocky only makes one by itself when the stock ssl.conf,
+  # replaced above, asks for it.)
+  - [openssl, req, -x509, -newkey, "rsa:2048", -nodes, -days, "30",
+     -subj, "/CN=@FQDN@", -addext, "subjectAltName=DNS:@FQDN@",
+     -keyout, /etc/pki/tls/private/localhost.key, -out, /etc/pki/tls/certs/localhost.crt]
   - [systemctl, enable, --now, httpd]

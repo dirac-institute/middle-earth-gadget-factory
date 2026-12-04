@@ -41,7 +41,7 @@ settings → Fine-grained tokens → Generate.
 
 - Resource owner: `dirac-institute`. A fine-grained token covers one owner,
   so the `lincc-frameworks` repos are read-only to the factory for now
-  (BACKLOG.md).
+  (factory issue #9).
 - Repository access: the service repos and the factory repo.
 - Permissions: Contents, Issues, Pull requests, Workflows: read and write;
   Actions, Metadata: read. **No** Administration (that would let it

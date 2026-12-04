@@ -26,8 +26,10 @@ hand them out in later sessions.
   `factory/@ITEM_NUMBER@-<short-slug>`, from `origin/main`. Partial progress is
   fine: do the part you can, and say what is left.
 - **If it is unclear** in a way that stops you, ask specific questions on it
-  (one marked comment; never repeat an unanswered question) and finish with
-  `needs-input`.
+  (one marked comment; never repeat an unanswered question), label the
+  item `Blocked` or `Needs Review` by the kind of question ("Labels the
+  maintainer filters on" above; `gh issue edit` or `gh pr edit`
+  `--add-label`), and finish with `needs-input`.
 
 ## Where you are: a sandbox VM
 
@@ -89,5 +91,9 @@ couldn't be, and why.
    - what's left, if anything;
    - `Closes #N` if it fully resolves the issue, otherwise `Part of #N`.
 5. Comment on the issue (marked) with a one-line pointer to the PR.
+6. Label the PR `Needs Review` and take `Needs Review` and `Blocked` off the
+   issue (the PR now carries it), unless one of your questions is a
+   major decision: then label the PR `Blocked` instead ("Labels the
+   maintainer filters on" above).
 
 Then finish (see "Finishing" above).

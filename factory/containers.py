@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import subprocess
 from pathlib import Path
 
@@ -19,6 +20,19 @@ log = logging.getLogger(__name__)
 
 AGENT_IMAGE_DIR = FACTORY_ROOT / "images" / "agent"
 AGENT_ENTRY = AGENT_IMAGE_DIR / "agent-entry.py"
+
+
+# podman build stacks an overlay filesystem over its scratch copy of the
+# build context, in $TMPDIR (default /var/tmp). In here /var/tmp is on the
+# controller container's own overlay, which can't hold another overlay, so
+# point it at the image-storage volume, which is on the host's real disk.
+PODMAN_TMPDIR = Path("/var/lib/containers/tmp")
+
+
+def _podman(args: list[str], **kwargs) -> subprocess.CompletedProcess:
+    PODMAN_TMPDIR.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "TMPDIR": str(PODMAN_TMPDIR)}
+    return subprocess.run(["podman", *args], env=env, **kwargs)
 
 
 def _tree_hash(directory: Path, extra: str) -> str:
@@ -36,14 +50,19 @@ def agent_image_tag(cfg: Config) -> str:
 
 def ensure_agent_image(cfg: Config) -> str:
     tag = agent_image_tag(cfg)
-    if subprocess.run(["podman", "image", "exists", tag]).returncode == 0:
+    if _podman(["image", "exists", tag]).returncode == 0:
         return tag
     log.info("building agent image %s", tag)
-    subprocess.run(["podman", "build", "-t", tag,
-                    "--build-arg", f"CLAUDE_CODE_VERSION={cfg.claude_code_version}",
-                    str(AGENT_IMAGE_DIR)], check=True)
-    # Old agent images are dead weight; prune anything untagged.
-    subprocess.run(["podman", "image", "prune", "-f"], capture_output=True)
+    _podman(["build", "-t", tag, "--build-arg", f"CLAUDE_CODE_VERSION={cfg.claude_code_version}",
+             str(AGENT_IMAGE_DIR)], check=True)
+    # Old agent images are dead weight: remove other tags of this image, and
+    # anything left untagged.
+    old = _podman(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}",
+                   "localhost/gadget-factory-agent"], capture_output=True, text=True)
+    for other in old.stdout.split():
+        if other != tag:
+            _podman(["rmi", other], capture_output=True)
+    _podman(["image", "prune", "-f"], capture_output=True)
     return tag
 
 

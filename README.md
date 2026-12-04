@@ -7,7 +7,7 @@ and open pull requests for the maintainer to review, merge and deploy.
 
 - **DESIGN.md**: how it fits together, and the guardrails.
 - **SECRETS.md**: the secrets it needs and how they're handled.
-- **BACKLOG.md**: deferred work (to become GitHub issues).
+- **Deferred work**: issues in the factory repo, which the prioritizer reads.
 - `service-repositories/`: the service repos, as git submodules, for reference.
 
 ## Layout
@@ -53,7 +53,7 @@ deploy/factory.sh ctl notify "hello"        # test Slack
 deploy/factory.sh ctl show-prompt coder     # see what an agent is told
 ```
 
-Each run's files are in `/var/lib/gadget-factory/runs/<date_time>/`:
+Each run's files are in `/usr/local/opt/gadget-factory/runs/<date_time>/`:
 `run.log` (the controller's account of the run, including each agent's
 final summary), `prioritizer-opening.jsonl`, `coder-N.jsonl` and
 `prioritizer-closing.jsonl` (full agent
@@ -63,7 +63,7 @@ console) and `prioritizer-*/out/queue.md`. Runs are kept 60 days.
 Follow a session while it runs:
 
 ```bash
-tail -f /var/lib/gadget-factory/runs/*/coder-1.jsonl
+tail -f /usr/local/opt/gadget-factory/runs/*/coder-1.jsonl
 ```
 
 ## Changing the factory

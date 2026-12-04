@@ -123,14 +123,21 @@ class SandboxVM:
         r = self.ssh("cloud-init status --wait --long", check=False,
                      timeout=max(60, int(deadline - time.monotonic())))
         if r.returncode not in (0, 2):  # 2: finished with recoverable errors (warnings)
-            raise SandboxError(f"cloud-init failed in {self.name}:\n{r.stdout}{r.stderr}")
+            # The status only says which module failed; the output log says why.
+            out = self.ssh("tail -n 40 /var/log/cloud-init-output.log", check=False, timeout=60)
+            raise SandboxError(f"cloud-init failed in {self.name}:\n{r.stdout}{r.stderr}\n"
+                               f"--- end of /var/log/cloud-init-output.log:\n{out.stdout}")
         log.info("VM %s is up", self.name)
 
-    def shutdown(self, timeout_s: int = 300) -> bool:
-        """Clean poweroff from inside. True if qemu exited by itself."""
+    def shutdown(self, timeout_s: int = 300, command: str = "systemctl poweroff") -> bool:
+        """Clean poweroff from inside. True if qemu exited by itself.
+
+        `command` must end by powering the VM off.
+        """
         if not self.proc or self.proc.poll() is not None:
             return True
-        self.ssh("systemctl poweroff", check=False, timeout=15)
+        # The connection drops as the VM goes down, so its status means nothing.
+        self.ssh(command, check=False, timeout=60)
         try:
             self.proc.wait(timeout=timeout_s)
             return True
