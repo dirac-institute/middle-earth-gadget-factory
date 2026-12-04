@@ -5,8 +5,10 @@ given, and where it runs:
 
     "container"  the agent image, with no machine of its own: for agents that
                  only read code and talk to GitHub (and Slack).
-    "sandbox"    a fresh sandbox VM standing in for a service's production
-                 host: for agents that change and test code.
+    "repo"       wherever the repo it works on says (`workspace` in
+                 config/factory.toml): a fresh sandbox VM standing in for a
+                 service's production host, or the agent container for a repo
+                 with no host (the factory's own).
 
 To add an agent type, add it to AGENT_TYPES, write its prompt, give it a
 [agents.<name>] section in config/factory.toml, and call it from cycle.py.
@@ -36,7 +38,7 @@ RESULT_LINE = re.compile(r"FACTORY_RESULT:\s*([a-z-]+)")
 @dataclass
 class AgentType:
     name: str
-    runs_in: str                 # "container" or "sandbox"
+    runs_in: str                 # "container" or "repo"
     secrets_env: dict[str, str]  # {ENV_VAR: secret name}; the runtime's login comes on top
 
 
@@ -44,7 +46,7 @@ AGENT_TYPES = {
     "prioritizer": AgentType("prioritizer", "container",
                              {"GH_TOKEN": "github-token",
                               "FACTORY_SLACK_WEBHOOK": "slack-webhook-url"}),
-    "coder": AgentType("coder", "sandbox", {"GH_TOKEN": "github-token"}),
+    "coder": AgentType("coder", "repo", {"GH_TOKEN": "github-token"}),
 }
 
 

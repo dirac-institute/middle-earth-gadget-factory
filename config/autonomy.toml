@@ -90,3 +90,43 @@ You may deploy a merged change to its production host by following that
 repository's DEPLOY.md.
 """
 deny_rules = []
+
+[policy]
+# May an agent change this file, the factory's autonomy policy?
+#
+# Coding agents work on the factory's own repository, which contains this
+# file and the code that enforces it. They can't change this file (the deny
+# rules below stop their file-editing tools), and the controller checks
+# every factory PR a coding session touched anyway:
+#   - a PR that changes a file in protected_paths gets a comment saying so,
+#     the Blocked label, and a Slack message;
+#   - a PR that changes a file in flag_paths (the code that enforces the
+#     policy) gets a comment listing those files, so review doesn't miss them.
+# Paths are relative to the factory repo's root; * matches within a folder.
+allowed = false
+denied_text = """
+You never change config/autonomy.toml (this policy) in the factory
+repository. To propose a change to what agents may decide, open an issue
+in the factory repository saying what you'd change, why, and the risks;
+it is the maintainer's call, and don't re-propose what they turned down.
+If a change of yours touches the code that enforces these rules (the files
+listed under flag_paths in config/autonomy.toml), say so in the PR under a
+**Touches guardrails** heading: which files, and why.
+"""
+allowed_text = """
+You may change config/autonomy.toml in a PR when an issue asks for it.
+"""
+deny_rules = [
+    "Edit(**/config/autonomy.toml)",
+    "Write(**/config/autonomy.toml)",
+]
+protected_paths = ["config/autonomy.toml"]
+flag_paths = [
+    "config/autonomy.toml",
+    "factory/autonomy.py",
+    "factory/prompts.py",
+    "factory/providers/*",
+    "images/agent/agent-entry.py",
+    "prompts/common.md",
+    "deploy/github-ruleset-main.json",
+]

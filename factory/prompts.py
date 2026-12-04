@@ -19,6 +19,16 @@ PLACEHOLDER = re.compile(r"@[A-Z][A-Z_]*@")
 def render(cfg: Config, agent: str, **values: str) -> str:
     text = (PROMPTS / "common.md").read_text() + "\n" + (PROMPTS / f"{agent}.md").read_text()
     values = {"AGENT_NAME": agent, "AUTONOMY": autonomy.prompt_text(cfg.autonomy), **values}
+    return _fill(text, values, f"prompt {agent}")
+
+
+def fragment(path: str, **values: str) -> str:
+    """A piece of a prompt (prompts/<path>.md), filled in, to pass to render()
+    as a value: e.g. the coder's workspace section."""
+    return _fill((PROMPTS / f"{path}.md").read_text(), values, f"prompt part {path}")
+
+
+def _fill(text: str, values: dict, what: str) -> str:
     missing = set()
 
     # One pass over the template, so text inside a value (an issue title,
@@ -32,5 +42,5 @@ def render(cfg: Config, agent: str, **values: str) -> str:
 
     text = PLACEHOLDER.sub(fill, text)
     if missing:
-        raise ValueError(f"prompt {agent}: no value for placeholders {sorted(missing)}")
+        raise ValueError(f"{what}: no value for placeholders {sorted(missing)}")
     return text

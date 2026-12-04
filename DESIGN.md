@@ -43,8 +43,10 @@ in bounds. README.md covers running it.
  │  │  2. prioritizer ──► agent container (podman inside podman)      │  │
  │  │       claude + gh, clones of all repos; writes queue.md         │  │
  │  │  3. for each queue entry (one at a time):                       │  │
- │  │       coder ──► sandbox VM (qemu-kvm, Rocky 10, throwaway disk) │  │
- │  │       claude + gh as root on a stand-in for the service's host  │  │
+ │  │       coder ──► the repo's workspace (`workspace` in config):   │  │
+ │  │         service repo: sandbox VM (qemu-kvm, Rocky 10, throwaway │  │
+ │  │           disk), claude + gh as root on a stand-in for its host │  │
+ │  │         factory repo: agent container, code and offline tests   │  │
  │  │  4. prioritizer again: re-rank after the night's work           │  │
  │  │  5. summary ──► queue issue comment, Slack                      │  │
  │  │  daily login check: preflight only; Slack if it needs fixing    │  │
@@ -57,7 +59,7 @@ in bounds. README.md covers running it.
 |---|---|---|
 | Controller | `factory/`, `images/controller/` | Scheduler, runs, preflight, starting agents, publishing the queue, notifications |
 | Agent runtime | `factory/providers/`, `images/agent/` | How an AI agent is logged in, configured and launched |
-| Agent types | `factory/agents.py`, `prompts/` | Roles: `prioritizer` (container), `coder` (sandbox VM) |
+| Agent types | `factory/agents.py`, `prompts/` | Roles: `prioritizer` (container), `coder` (the repo's workspace: a sandbox VM, or a container; `prompts/workspaces/`) |
 | Sandbox VMs | `factory/sandbox/`, `templates/sandbox/` | Throwaway stand-ins for production hosts |
 | Secrets | `factory/secrets.py`, SECRETS.md | Plaintext files on the host; in memory everywhere else |
 | Policy | `config/autonomy.toml` | What agents may decide: merging, deploying |
@@ -93,8 +95,11 @@ A **work session** (nightly):
    issues and PRs, the maintainer's comments on the queue issue, and
    earlier run summaries. It ranks and costs the work and writes
    `queue.md`. The controller publishes that as the queue issue's body.
-3. **Code.** For each entry, in order: a fresh sandbox VM for that repo,
-   one coding agent told to work on **that entry only**. Stop after
+3. **Code.** For each entry, in order: a fresh workspace for that repo
+   (a sandbox VM for a service repo; a container for the factory's own),
+   one coding agent told to work on **that entry only**. After a session on
+   the factory repo, the controller checks the PRs it touched against
+   `[policy]` in `config/autonomy.toml` (see "Guardrails"). Stop after
    `max_coding_sessions`, when time runs short (time is kept back for
    step 4), or when a session reports `blocked` (an environment problem
    that would hit the next one too).
@@ -201,7 +206,7 @@ same versions as the agent container, from the same install script.
 | `/service/shire` | NFS share, root_squash, real secrets | empty local dir; agent makes stand-in secrets |
 | Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable as from production |
 | Inbound internet traffic, real TLS | yes | no |
-| GPUs, Globus, host certificates | per service | none: those repos are `sandbox = false` |
+| GPUs, Globus, host certificates | per service | none: those repos are `workspace = "none"` |
 
 The gadget monitor, service example and ZTF archive can be built, deployed
 and exercised end to end this way. Some parts (gadget-monitor's SSH checks
@@ -215,14 +220,15 @@ so in their PRs. GPU, DTN, LSDB and Postgres are left for later (factory issue #
 | Agents don't push to `main` | Repository rulesets: every change to `main` goes through a PR (for everyone), no force-push, no deletion. The token has no Administration permission, so it can't change them | prompts, from `config/autonomy.toml` |
 | Agents don't merge or approve PRs | Two layers, both generated from `config/autonomy.toml`: Claude Code deny rules (`gh pr merge`, ...) and a guard hook run before every shell command that refuses merges by any obvious route (`gh pr merge`, REST `/pulls/N/merge`, GraphQL `mergePullRequest`, auto-merge, `gh pr review --approve`). Not airtight: see "Known gaps" | prompts, and the guard's refusal message |
 | Agents don't deploy to production | No agent has a route or credentials to a production host: coders are in a VM; the prioritizer is in a container with only GitHub/Slack/AI tokens; no host SSH keys exist in either | prompts, from `config/autonomy.toml` |
-| Coding happens in a sandbox | The controller only starts coding agents inside a fresh VM, launched by code, with the agent started inside it | `prompts/coder.md` |
+| Coding happens in a sandbox | The controller only starts coding agents inside a fresh workspace (a VM, or for the factory repo a container), launched by code, with the agent started inside it | `prompts/workspaces/` |
 | Sandboxes are ephemeral | `snapshot=on` disk; VM killed and session files removed at session end; everything is a child of the controller container | |
 | One agent at a time | Run lock; sessions run sequentially | |
 | Bounded cost | Per-session time limits and max turns; per-run time and session limits; schedule | |
 | Bounded disk | Preflight refuses to start under 15 GB free; one shared base image; VM writes deleted on exit; logs pruned after 60 days | |
 | Least-privilege secrets | Each agent type lists the secrets it gets; only those reach its tmpfs | |
 | Secrets stay in memory | Read at run start; staged on tmpfs (`/dev/shm` in the controller, `/run` in VMs); removed after each session. The one exception: a refreshed Claude login is written back to the secrets directory | |
-| Factory changes are reviewed | The running factory is a built image of the repo; agents can only open PRs | `prompts/prioritizer.md` |
+| Factory changes are reviewed | The running factory is a built image of the repo; agents can only open PRs, and nothing reaches the running factory until the maintainer merges, rebuilds and restarts | `prompts/workspaces/container.md` |
+| Agents don't change their own policy | Coding agents work on the factory repo, which holds `config/autonomy.toml` and the code enforcing it. Deny rules stop their editing tools from changing that file; after every factory session the controller checks the PRs it touched: one that changes `protected_paths` gets a comment, the Blocked label and a Slack message, one that changes `flag_paths` (the enforcing code) a "Touches guardrails" comment. All in `[policy]` in `config/autonomy.toml` | prompts, from `config/autonomy.toml` |
 
 What the maintainer must set up for these to hold: a ruleset on every
 repo's `main` (README, "Protecting a repository"; done for all

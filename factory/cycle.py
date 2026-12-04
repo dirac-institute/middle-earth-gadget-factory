@@ -23,14 +23,15 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import fnmatch
 import logging
 import shutil
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import agents, notify, prompts, providers, workqueue
-from .config import Config
+from .config import WORKSPACES, Config
 from .github import GitHub, GitHubError, split_ref
 from .sandbox import base_image
 from .sandbox.vm import SandboxError
@@ -208,10 +209,9 @@ def _previous_queue(cfg: Config) -> str:
 def prioritize(ctx: agents.RunContext, gh: GitHub, pass_name: str,
                results: list[tuple] | None = None) -> list[workqueue.Entry]:
     cfg = ctx.cfg
-    rows = "\n".join(f"| {r.github} | {'yes' if r.sandbox else 'no'} |" for r in cfg.repos)
+    rows = "\n".join(f"| {r.github} | {'yes' if r.workable else 'no'}: {WORKSPACES[r.workspace]} |"
+                     for r in cfg.repos)
     clone = [{"repo": r.github, "dest": f"/work/repos/{r.name}"} for r in cfg.repos]
-    if cfg.factory_repo:
-        clone.append({"repo": cfg.factory_repo, "dest": "/work/gadget-factory"})
     note = PASS_NOTES[pass_name].format(
         max=cfg.max_coding_sessions,
         results="\n".join(f"- {e.ref}: {r}" for e, r in results or []) or "- (none)")
@@ -278,8 +278,8 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
             log.info("not enough time left for another coding session")
             break
         repo = cfg.repo(entry.repo)
-        if repo is None or not repo.sandbox:
-            log.info("skipping %s: repo not set up for sandboxes", entry.ref)
+        if repo is None or not repo.workable:
+            log.info("skipping %s: coding agents can't work on that repo", entry.ref)
             continue
         try:
             item = gh.item(entry.repo, entry.number)
@@ -293,14 +293,23 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
         n = len(results) + 1
         kind = "pull request" if "pull_request" in item else "issue"
         prompt = prompts.render(
-            cfg, "coder", REPO=repo.github, REPO_NAME=repo.name, FQDN=repo.fqdn,
+            cfg, "coder", REPO=repo.github, REPO_NAME=repo.name,
+            WORKSPACE=prompts.fragment(f"workspaces/{repo.workspace}", REPO_NAME=repo.name,
+                                       **({"FQDN": repo.fqdn} if repo.workspace == "vm" else {})),
             ITEM_REF=entry.ref, ITEM_NUMBER=str(entry.number), ITEM_KIND=kind,
             ITEM_TITLE=item.get("title", ""), ITEM_URL=item.get("html_url", ""),
             ITEM_NOTE=entry.note or "(no reason given)")
-        log.info("coding session %d: %s (%s)", n, entry.ref, kind)
+        log.info("coding session %d: %s (%s, in a %s)", n, entry.ref, kind, repo.workspace)
+        coder = agents.AGENT_TYPES["coder"]
+        started = _github_time()
         try:
-            outcome = agents.run_in_sandbox(ctx, agents.AGENT_TYPES["coder"],
-                                            label=f"coder-{n}", prompt=prompt, repo=repo)
+            if repo.workspace == "container":
+                outcome = agents.run_in_container(
+                    ctx, coder, label=f"coder-{n}", prompt=prompt, workdir=f"/work/{repo.name}",
+                    clone=[{"repo": repo.github, "dest": f"/work/{repo.name}"}])
+            else:
+                outcome = agents.run_in_sandbox(ctx, coder, label=f"coder-{n}",
+                                                prompt=prompt, repo=repo)
         except SandboxError as e:
             notify.needs_human(ctx.secrets, f"a sandbox VM failed for {entry.ref}: {e}",
                                f"see {ctx.run_dir}/run.log; try `factoryctl sandbox --repo {repo.name}`",
@@ -308,12 +317,63 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
             results.append((entry, "sandbox-failed"))
             break
         _check_session(ctx, outcome, f"coding agent ({entry.ref})")
+        if repo.github.lower() == cfg.factory_repo.lower():
+            check_policy_files(ctx, gh, repo.github, started)
         result = "timeout" if outcome.timed_out else (outcome.result or "no-result")
         results.append((entry, result))
         if result in STOP_RESULTS:
             log.info("stopping: session ended %s", result)
             break
     return results
+
+
+def _github_time() -> str:
+    """Now, in the form GitHub's timestamps take (they compare as strings)."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+POLICY_MARK = "<!-- factory-policy-check {sha} -->"
+
+
+def check_policy_files(ctx: agents.RunContext, gh: GitHub, repo: str, since: str) -> None:
+    """After a coding session on the factory repo: flag PRs it touched that
+    change the policy file or the code that enforces it ([policy] in
+    config/autonomy.toml). Comments once per PR head commit."""
+    policy = ctx.cfg.autonomy.get("policy", {})
+    protected = [] if policy.get("allowed") else policy.get("protected_paths", [])
+    flagged = policy.get("flag_paths", [])
+    try:
+        for pr in gh.open_pulls(repo):
+            if pr["updated_at"] < since:
+                break           # sorted by update time: the rest are older
+            n, sha = pr["number"], pr["head"]["sha"]
+            files = gh.pull_files(repo, n)
+            hit_protected = [f for f in files if any(fnmatch.fnmatch(f, p) for p in protected)]
+            hit_flagged = [f for f in files if any(fnmatch.fnmatch(f, p) for p in flagged)]
+            if not hit_flagged and not hit_protected:
+                continue
+            mark = POLICY_MARK.format(sha=sha)
+            if any(mark in (c.get("body") or "") for c in gh.comments(repo, n)):
+                continue
+            lines = ["🤖 **Factory controller**", "", mark]
+            if hit_protected:
+                lines += ["**This PR changes the factory's autonomy policy, which agents may "
+                          "not change** (`[policy]` in `config/autonomy.toml`):", ""]
+                lines += [f"- `{f}`" for f in hit_protected]
+                lines += ["", "Labelled Blocked for the maintainer's decision.", ""]
+            others = [f for f in hit_flagged if f not in hit_protected]
+            if others:
+                lines += ["**Touches guardrails:** this PR changes code that enforces the "
+                          "factory's policy (`flag_paths` in `config/autonomy.toml`):", ""]
+                lines += [f"- `{f}`" for f in others]
+            gh.comment(repo, n, "\n".join(lines))
+            if hit_protected:
+                gh.add_labels(repo, n, ["Blocked"])
+                notify.post(ctx.secrets, f"A coding agent's PR changes the factory's autonomy "
+                            f"policy, which agents may not change: {pr['html_url']}")
+            log.info("policy check: %s#%d changes %s", repo, n, ", ".join(hit_protected + others))
+    except GitHubError as e:
+        log.error("couldn't check %s's PRs against the policy: %s", repo, e)
 
 
 # ── summarize ────────────────────────────────────────────────────────────────

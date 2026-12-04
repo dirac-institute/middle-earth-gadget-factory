@@ -48,11 +48,29 @@ class TestPieces(Base):
         text = autonomy.prompt_text(self.cfg.autonomy)
         self.assertIn("never merge", text)
         self.assertIn("Bash(gh pr merge:*)", autonomy.deny_rules(self.cfg.autonomy))
-        p = prompts.render(self.cfg, "coder", REPO="o/r", REPO_NAME="r", FQDN="h", ITEM_REF="o/r#1",
+        self.assertIn("Edit(**/config/autonomy.toml)", autonomy.deny_rules(self.cfg.autonomy))
+        p = prompts.render(self.cfg, "coder", REPO="o/r", REPO_NAME="r", ITEM_REF="o/r#1",
+                           WORKSPACE=prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h"),
                            ITEM_NUMBER="1", ITEM_KIND="issue", ITEM_TITLE="@NOT_A_PLACEHOLDER@",
                            ITEM_URL="u", ITEM_NOTE="n")
         self.assertIn(text, p)
         self.assertIn("@NOT_A_PLACEHOLDER@", p)
+
+    def test_workspace_fragments_fill_completely(self):
+        vm = prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h.example.edu")
+        self.assertIn("h.example.edu", vm)
+        box = prompts.fragment("workspaces/container", REPO_NAME="r")
+        self.assertIn("/work/r", box)
+        with self.assertRaises(ValueError):
+            prompts.fragment("workspaces/vm", REPO_NAME="r")
+
+    def test_repo_workspace_is_checked(self):
+        with self.assertRaises(ValueError):
+            config.Repo(name="x", github="o/x", workspace="sandbox")
+        with self.assertRaises(ValueError):
+            config.Repo(name="x", github="o/x", workspace="vm")      # no VM identity
+        factory = self.cfg.repo("dirac-institute/middle-earth-gadget-factory")
+        self.assertEqual(factory.workspace, "container")
 
     def test_missing_placeholder_is_an_error(self):
         with self.assertRaises(ValueError):
@@ -60,7 +78,7 @@ class TestPieces(Base):
 
     def test_sandbox_cloud_init(self):
         import re
-        for repo in [r for r in self.cfg.repos if r.sandbox]:
+        for repo in [r for r in self.cfg.repos if r.workspace == "vm"]:
             text = agents.sandbox_user_data(self.cfg, repo).replace("@SSH_PUBKEY@", "ssh-ed25519 AAAA k")
             self.assertEqual(re.findall(r"@[A-Z_]+@", text), [], repo.name)
             try:
@@ -164,19 +182,28 @@ class TestRun(Base):
         (keep / ".credentials.json").write_text(login(f"refreshed-{self.refreshes}"))
         if name == "factory-health-check":
             transcript.write_text(RESULT.format(json.dumps("OK")))
+        elif name.startswith("factory-coder-"):
+            # The factory repo is worked on in a container, with its own clone.
+            self.assertEqual(spec["clone"], [{"repo": "dirac-institute/middle-earth-gadget-factory",
+                                              "dest": "/work/middle-earth-gadget-factory"}])
+            self.assertIn("Where you are: a container", (run_dir / "prompt.md").read_text())
+            self.assertEqual(sorted(spec["secrets_env"]), ["GH_TOKEN"])
+            transcript.write_text(RESULT.format(json.dumps("done\nFACTORY_RESULT: worked")))
         else:
             self.assertIn("bypassPermissions", spec["argv"])
             self.assertIn("Bash(gh pr merge:*)", spec["home_files"][".claude/settings.json"]["permissions"]["deny"])
             (run_dir / "out" / "queue.md").write_text(
                 "1. dirac-institute/middle-earth-ztf#12 — cost S — first\n"
                 "2. dirac-institute/middle-earth-gpu#3 — cost S — no sandbox, must be skipped\n"
-                "3. dirac-institute/middle-earth-service-example#5 — cost M — second\n")
+                "3. dirac-institute/middle-earth-service-example#5 — cost M — second\n"
+                "4. dirac-institute/middle-earth-gadget-factory#9 — cost S — third, in a container\n")
             transcript.write_text(RESULT.format(json.dumps("queued\nFACTORY_RESULT: worked")))
         return 0
 
     def fake_sandbox(self, ctx, agent, *, label, prompt, repo, extra_env=None):
         self.sandboxed.append((repo.name, label))
         self.assertIn("Work only on this item", prompt)
+        self.assertIn("Where you are: a sandbox VM", prompt)
         s = SessionResult(True, "done\nFACTORY_RESULT: worked", False)
         return agents.Outcome(s, "worked", ctx.run_dir / f"{label}.jsonl")
 
@@ -185,6 +212,8 @@ class TestRun(Base):
         gh = mock.MagicMock()
         gh.whoami.return_value = "someone"
         gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
+        gh.open_pulls.return_value = []
+        self.cfg.max_coding_sessions = 3
         with mock.patch("factory.containers.run_agent", self.fake_container), \
              mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
              mock.patch("factory.cycle.GitHub", return_value=gh), \
@@ -194,16 +223,18 @@ class TestRun(Base):
         # The gpu repo has no sandbox, so it is skipped; order is the queue's.
         self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
                                           ("middle-earth-service-example", "coder-2")])
-        # Prioritization opens and closes the session.
+        # Prioritization opens and closes the session; the factory item is
+        # coded in a container, then its PRs are checked against the policy.
         self.assertEqual(self.calls, ["factory-health-check", "factory-prioritizer-opening",
-                                      "factory-prioritizer-closing"])
+                                      "factory-coder-3", "factory-prioritizer-closing"])
+        gh.open_pulls.assert_called_once_with("dirac-institute/middle-earth-gadget-factory")
         self.assertEqual(gh.set_issue_body.call_count, 2)
         gh.comment.assert_called_once()
         self.assertIn("coding session(s)", post.call_args[0][1])
         # Each refreshed login was saved back, the previous one kept aside.
         secrets_dir = self.cfg.secrets_dir
         saved = json.loads((secrets_dir / "claude-credentials.json").read_text())
-        self.assertEqual(saved["claudeAiOauth"]["accessToken"], "refreshed-3")
+        self.assertEqual(saved["claudeAiOauth"]["accessToken"], "refreshed-4")
         self.assertTrue((secrets_dir / ".claude-credentials.json.prev").exists())
         self.assertEqual(os.stat(secrets_dir / "claude-credentials.json").st_mode & 0o777, 0o600)
 
@@ -263,3 +294,55 @@ class TestRun(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPolicyCheck(Base):
+    """Factory PRs that change the policy, or the code enforcing it, are flagged."""
+
+    def pr(self, n, updated, sha):
+        return {"number": n, "updated_at": updated, "head": {"sha": sha},
+                "html_url": f"https://github.com/o/factory/pull/{n}"}
+
+    def check(self, gh):
+        ctx = cycle.new_context(self.cfg, self.cfg.state("runs", "t"))
+        with mock.patch("factory.notify.post") as post:
+            cycle.check_policy_files(ctx, gh, "o/factory", "2026-12-04T10:00:00Z")
+        return post
+
+    def test_flags_protected_and_guardrail_files(self):
+        gh = mock.MagicMock()
+        gh.open_pulls.return_value = [self.pr(7, "2026-12-04T10:05:00Z", "abc"),
+                                      self.pr(6, "2026-12-04T10:01:00Z", "def"),
+                                      self.pr(5, "2026-12-03T00:00:00Z", "old")]
+        files = {7: ["config/autonomy.toml", "factory/providers/claude_code.py", "README.md"],
+                 6: ["prompts/coder.md"], 5: ["config/autonomy.toml"]}
+        gh.pull_files.side_effect = lambda repo, n: files[n]
+        gh.comments.return_value = []
+        post = self.check(gh)
+        # #7 changes the policy: comment, Blocked, Slack. #6 touches nothing
+        # guarded. #5 wasn't updated in this session.
+        gh.comment.assert_called_once()
+        repo, n, body = gh.comment.call_args[0]
+        self.assertEqual(n, 7)
+        self.assertIn("may not change", body)
+        self.assertIn("`factory/providers/claude_code.py`", body)
+        gh.add_labels.assert_called_once_with("o/factory", 7, ["Blocked"])
+        post.assert_called_once()
+        self.assertNotIn(5, [c[0][1] for c in gh.pull_files.call_args_list])
+
+        # Once per head commit: the same commit isn't flagged twice.
+        gh.comment.reset_mock()
+        gh.comments.return_value = [{"body": body}]
+        self.check(gh)
+        gh.comment.assert_not_called()
+
+    def test_guardrail_code_alone_is_flagged_without_blocking(self):
+        gh = mock.MagicMock()
+        gh.open_pulls.return_value = [self.pr(8, "2026-12-04T11:00:00Z", "x")]
+        gh.pull_files.return_value = ["images/agent/agent-entry.py"]
+        gh.comments.return_value = []
+        post = self.check(gh)
+        self.assertIn("Touches guardrails", gh.comment.call_args[0][2])
+        gh.add_labels.assert_not_called()
+        post.assert_not_called()
+

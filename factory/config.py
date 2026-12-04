@@ -11,16 +11,35 @@ FACTORY_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = Path(os.environ.get("FACTORY_CONFIG_DIR", FACTORY_ROOT / "config"))
 
 
+# Where coding agents work on a repo (`workspace` in [[repos]]).
+WORKSPACES = {
+    "vm": "a sandbox VM standing in for the repo's production host",
+    "container": "the agent container: code and tests only, no host to deploy to",
+    "none": "nowhere: prioritized and costed, never worked on",
+}
+
+
 @dataclass
 class Repo:
     name: str
     github: str
-    sandbox: bool
+    workspace: str
     vm_name: str = ""
     fqdn: str = ""
     svc_user: str = ""
     svc_uid: int = 0
     svc_gid: int = 0
+
+    def __post_init__(self):
+        if self.workspace not in WORKSPACES:
+            raise ValueError(f"repo {self.name}: workspace must be one of {sorted(WORKSPACES)}, "
+                             f"not {self.workspace!r}")
+        if self.workspace == "vm" and not (self.vm_name and self.fqdn and self.svc_user):
+            raise ValueError(f"repo {self.name}: a vm workspace needs vm_name, fqdn and svc_user")
+
+    @property
+    def workable(self) -> bool:
+        return self.workspace != "none"
 
 
 @dataclass
