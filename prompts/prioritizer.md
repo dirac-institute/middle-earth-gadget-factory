@@ -135,6 +135,14 @@ section and a "Not actionable by the factory" section, each with a reason
 per item. The controller publishes the whole file as the queue issue's
 body.
 
+**Link everything the maintainer has to act on or look at**: every item in
+those two sections, every question you ask, and every issue, PR or comment
+you mention in the text around them. Write each as a markdown link to its
+full URL, e.g. `[gadget-monitor#73](https://github.com/dirac-institute/middle-earth-gadget-monitor/pull/73)`.
+Never a bare `#73` or "PR 73": in the queue issue, a bare `#73` links to
+@FACTORY_REPO@'s #73, which is a different item. (The numbered queue lines
+keep their `owner/repo#N` form; the controller reads those.)
+
 Then finish (see "Finishing" above): `worked` if you wrote a queue with at
 least one entry, `nothing-to-do` if nothing is actionable (write the file
 anyway, with the sections that explain why).
