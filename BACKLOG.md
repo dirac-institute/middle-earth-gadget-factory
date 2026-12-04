@@ -38,6 +38,23 @@ ask why something is where it is. Replies also go to the queue issue (or
 board), so GitHub stays the record. It must take the run lock like any
 other run, and its sessions count toward the token budget.
 
+The Slack app exists and is approved with this in mind: "Gadget factory",
+app `A0CQHHZ2ZLG` in workspace `T7MJ2UW9Y`, posting to #gadget-factory.
+Socket Mode, interactivity and these are already granted, so the daemon
+needs no new approval:
+
+- bot scopes: `incoming-webhook`, `chat:write`, `app_mentions:read`,
+  `channels:history`, `groups:history`, `im:history`, `reactions:read`,
+  `reactions:write`, `commands`;
+- bot events: `app_mention`, `message.groups`, `message.channels`,
+  `message.im`, `reaction_added`.
+
+It will need the bot token (`xoxb-…`) and the app-level Socket Mode token
+(`xapp-…`) as secrets (`slack-bot-token`, `slack-app-token`). Use the
+`slack_bolt` Python package in Socket Mode; posting through the bot
+(`chat:write`) instead of the webhook lets replies thread under the
+factory's questions.
+
 ## Running during the day, alongside the maintainer
 
 Work sessions run overnight only, because the factory spends the
