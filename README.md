@@ -1,4 +1,114 @@
 # middle-earth-gadget-factory
 
-This is a software factory for performing maintenance and adding features to the middle earth VM infrastructure.
+A software factory for maintaining and adding features to the Middle-earth VM
+infrastructure: scheduled AI agents that prioritize the work across the
+service repositories, then make and test changes in throwaway sandbox VMs
+and open pull requests for the maintainer to review, merge and deploy.
 
+- **DESIGN.md**: how it fits together, and the guardrails.
+- **SECRETS.md**: the secrets it needs and how they're handled.
+- **BACKLOG.md**: deferred work (to become GitHub issues).
+- `service-repositories/`: the service repos, as git submodules, for reference.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `deploy/factory.sh` | Build, start, stop the factory container (the on/off switch) |
+| `config/factory.toml` | Schedule, budgets, repos, sandbox sizes, versions |
+| `config/autonomy.toml` | What agents may decide (merging, deploying): the only place it's written |
+| `prompts/` | Agent prompts: `common.md` plus one per agent type |
+| `factory/` | The controller (Python): `cycle.py` is a run, `agents.py` the agent types |
+| `factory/providers/` | The AI runtime (Claude Code) behind a replaceable interface |
+| `factory/sandbox/` | Sandbox VMs: base image, cloud-init seed, qemu |
+| `templates/sandbox/` | cloud-init and Apache templates for sandbox VMs |
+| `images/controller/` | The controller container image |
+| `images/agent/` | The agent container image, its install script (shared with the VM base image) and `agent-entry.py` |
+| `bin/factoryctl` | The command line (inside the container) |
+| `tests/` | Offline tests: `python3 -m unittest discover -s tests` |
+
+## Running it
+
+On the host, as root, from this checkout:
+
+```bash
+deploy/factory.sh build       # build the controller image from the committed tree
+deploy/factory.sh start       # factory on: runs at the times in config/factory.toml
+deploy/factory.sh stop        # factory off, including any agent or VM in progress
+deploy/factory.sh status
+deploy/factory.sh logs        # the scheduler's log
+```
+
+Commands inside the container go through `deploy/factory.sh ctl ...`:
+
+```bash
+deploy/factory.sh ctl check                 # secrets, GitHub, AI login, disk
+deploy/factory.sh ctl prepare               # build the agent image and the sandbox base image now
+deploy/factory.sh ctl run-now               # a full run now
+deploy/factory.sh ctl run-now --prioritize-only
+deploy/factory.sh ctl run-now --item dirac-institute/middle-earth-ztf#12
+deploy/factory.sh ctl sandbox --repo middle-earth-service-example   # a VM to look around in
+deploy/factory.sh ctl notify "hello"        # test Slack
+deploy/factory.sh ctl show-prompt coder     # see what an agent is told
+```
+
+Each run's files are in `/var/lib/gadget-factory/runs/<date_time>/`:
+`run.log` (the controller's account of the run, including each agent's
+final summary), `prioritizer.jsonl` and `coder-N.jsonl` (full agent
+transcripts, one JSON event per line), `coder-N.console.log` (the VM's
+console) and `prioritizer/out/queue.md`. Runs are kept 60 days.
+
+Follow a session while it runs:
+
+```bash
+tail -f /var/lib/gadget-factory/runs/*/coder-1.jsonl
+```
+
+## Changing the factory
+
+Agents (and people) change it by PR. After merging:
+
+```bash
+git pull && deploy/factory.sh build && deploy/factory.sh restart
+```
+
+`build` refuses to run with uncommitted changes, so the running factory
+is always a commit you can look up (`deploy/factory.sh status` shows which).
+
+## First bring-up
+
+None of the container or VM parts have been run yet. The code was written
+on the production host without changing it. Bring it up in this order,
+watching each step:
+
+1. **Secrets.** Create `/root/middle-earth-gadget-secrets` as SECRETS.md
+   says, with `github-token`, `claude-oauth-token` and `slack-webhook-url`.
+2. **GitHub.** The factory repo and its queue issue
+   (dirac-institute/middle-earth-gadget-factory#1, set in `[github]
+   queue_issue`) exist; push this repo there. Check that every service repo
+   has a ruleset requiring a PR for `main` (gadget-monitor does); the
+   no-merge guardrail depends on it.
+3. **Config.** Check `config/factory.toml`, especially the sandbox
+   hostnames and service accounts for service-example and ZTF (made up
+   for now: copy the real `/root/VM.set` values if those VMs exist).
+4. `deploy/factory.sh build`, then start it with the schedule out of the way
+   (or just don't wait for 01:00), and `deploy/factory.sh ctl prepare`. Things to
+   watch, untested so far:
+   - podman inside the controller container builds the agent image
+     (`images/controller/containers.conf` has the usual podman-in-podman
+     settings);
+   - the Claude Code installer accepts the pinned version;
+   - the base image build: download, boot, SSH, package install, power-off.
+5. `deploy/factory.sh ctl check`: the health check runs `claude -p` in an
+   agent container with the token. Unverified: that a `setup-token` token
+   works for this enterprise seat, and that `.claude.json` skips every
+   first-run prompt.
+6. `deploy/factory.sh ctl sandbox --repo middle-earth-service-example`, then
+   SSH in (the command is printed) and run that repo's `init.sh` and
+   `podman compose up -d --build` by hand; check `curl -k https://<fqdn>/`.
+   Watch memory: the VM takes 4 GB on a 15 GB host that also runs the
+   gadget stack.
+7. `deploy/factory.sh ctl run-now --prioritize-only`, and read the queue.
+8. `deploy/factory.sh ctl run-now --item <a small issue>`, and read the PR.
+9. Then leave it on the schedule, and turn off the gadget-monitor nightly
+   cron job, which this replaces.

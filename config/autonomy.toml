@@ -1,0 +1,67 @@
+# What factory agents are allowed to decide on their own.
+#
+# THIS IS THE ONLY PLACE THIS POLICY IS WRITTEN DOWN. Nothing else in the
+# factory (prompts, settings, scripts) repeats it; they all read it from here:
+#
+#   - factory/autonomy.py turns each flag into prompt text, which
+#     factory/prompts.py inserts into every agent's prompt where the
+#     {autonomy} placeholder is;
+#   - it also turns each flag into Claude Code "deny" rules, which block the
+#     matching commands in every agent session.
+#
+# To change the policy, change a flag below and redeploy the factory
+# container. Turning a flag on is not enough by itself: GitHub must also let
+# the token do it (for merging, the repository rulesets and the token's
+# permissions decide; see DESIGN.md, "Guardrails").
+#
+# TOML syntax: `key = value` lines, grouped under [section] headers.
+# `true`/`false` are booleans; text in triple quotes may span several lines.
+
+[merge]
+# May an agent merge a pull request (or push directly to a default branch)?
+allowed = false
+# Prompt text used when allowed = false.
+denied_text = """
+You never merge pull requests, and never push to a repository's default
+branch (main). Every change goes through a pull request that the maintainer
+reviews and merges by hand. Don't close or delete issues, PRs or branches
+you didn't create, either.
+"""
+# Prompt text used when allowed = true.
+allowed_text = """
+You may merge a pull request once its checks pass and it has an approving
+review from the maintainer.
+"""
+# Commands blocked when allowed = false (Claude Code permission rule syntax).
+deny_rules = [
+    "Bash(gh pr merge:*)",
+    "Bash(gh pr close:*)",
+    "Bash(gh issue close:*)",
+    "Bash(gh issue delete:*)",
+    "Bash(gh repo delete:*)",
+    "Bash(gh repo edit:*)",
+    "Bash(gh ruleset:*)",
+    "Bash(git push origin main:*)",
+    "Bash(git push origin HEAD:main:*)",
+    "Bash(git push --force:*)",
+    "Bash(git push -f:*)",
+]
+
+[deploy]
+# May an agent deploy to a production host?
+#
+# Agents never get a route to production either way: coding agents work in a
+# sandbox VM, and the prioritization agent in a container with no access to
+# the host. This flag only sets what agents are told.
+allowed = false
+denied_text = """
+You never deploy to production. Deploying happens only by hand, by the
+maintainer, after a PR is merged. Deploying inside your sandbox VM, which
+is a stand-in for the production host, is expected and is not "deploying" in
+this sense.
+"""
+allowed_text = """
+You may deploy a merged change to its production host by following that
+repository's DEPLOY.md.
+"""
+deny_rules = []

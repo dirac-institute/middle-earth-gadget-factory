@@ -1,0 +1,172 @@
+"""Agent types, and running one agent session in its sandbox.
+
+An agent type is a role: a prompt (prompts/<name>.md), the secrets it is
+given, and where it runs:
+
+    "container"  the agent image, with no machine of its own: for agents that
+                 only read code and talk to GitHub (and Slack).
+    "sandbox"    a fresh sandbox VM standing in for a service's production
+                 host: for agents that change and test code.
+
+To add an agent type, add it to AGENT_TYPES, write its prompt, give it a
+[agents.<name>] section in config/factory.toml, and call it from cycle.py.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import autonomy, containers
+from .config import AgentSettings, Config, Repo
+from .providers import Provider, SessionResult
+from .sandbox import base_image, seed
+from .sandbox.vm import SandboxVM
+from .secrets import Secrets
+
+log = logging.getLogger(__name__)
+
+RESULT_LINE = re.compile(r"FACTORY_RESULT:\s*([a-z-]+)")
+
+
+@dataclass
+class AgentType:
+    name: str
+    runs_in: str                 # "container" or "sandbox"
+    secrets_env: dict[str, str]  # {ENV_VAR: secret name}, on top of the runtime's login
+
+
+AGENT_TYPES = {
+    "prioritizer": AgentType("prioritizer", "container",
+                             {"GH_TOKEN": "github-token",
+                              "FACTORY_SLACK_WEBHOOK": "slack-webhook-url"}),
+    "coder": AgentType("coder", "sandbox", {"GH_TOKEN": "github-token"}),
+}
+
+
+@dataclass
+class RunContext:
+    """What every agent session in one factory run shares."""
+    cfg: Config
+    secrets: Secrets
+    provider: Provider
+    run_dir: Path
+    deadline: float          # time.monotonic() value the whole run must end by
+
+    def minutes_left(self) -> float:
+        return (self.deadline - time.monotonic()) / 60
+
+
+@dataclass
+class Outcome:
+    session: SessionResult
+    result: str              # the FACTORY_RESULT value, "" if missing
+    transcript: Path
+    timed_out: bool = False
+
+
+def _launch_spec(ctx: RunContext, agent: AgentType, settings: AgentSettings, *,
+                 workdir: str, clone: list[dict], extra_env: dict[str, str]) -> tuple[dict, list[str]]:
+    """The launch spec for agent-entry.py, and the secret names it needs."""
+    spec = ctx.provider.launch_spec(
+        model=settings.model, max_turns=settings.max_turns,
+        deny_rules=autonomy.deny_rules(ctx.cfg.autonomy),
+        workdir=workdir, prompt_file="/run/factory/prompt.md")
+    creds = ctx.provider.credential_secrets(ctx.secrets)
+    wanted = {**creds, **agent.secrets_env}
+    # Slack is optional: an agent just doesn't get it if it isn't set up.
+    wanted = {var: name for var, name in wanted.items()
+              if ctx.secrets.has(name) or name != "slack-webhook-url"}
+    spec["env"].update({"FACTORY_AGENT_NAME": agent.name, **extra_env})
+    spec.update(secrets_dir="/run/factory-secrets", secrets_env=wanted, clone=clone,
+                git={"name": ctx.cfg.git_name, "email": ctx.cfg.git_email})
+    return spec, sorted(set(wanted.values()))
+
+
+def _outcome(ctx: RunContext, transcript: Path, timed_out: bool) -> Outcome:
+    session = ctx.provider.read_result(transcript)
+    found = RESULT_LINE.findall(session.text)
+    return Outcome(session, found[-1] if found else "", transcript, timed_out)
+
+
+def _time_limit_s(ctx: RunContext, settings: AgentSettings) -> int:
+    return int(max(60, min(settings.time_limit_minutes, ctx.minutes_left()) * 60))
+
+
+def run_in_container(ctx: RunContext, agent: AgentType, *, label: str, prompt: str,
+                     workdir: str, clone: list[dict], extra_env: dict[str, str] | None = None) -> Outcome:
+    settings = ctx.cfg.agents.get(agent.name, AgentSettings())
+    agent_dir = ctx.run_dir / label
+    (agent_dir / "out").mkdir(parents=True, exist_ok=True)
+    spec, names = _launch_spec(ctx, agent, settings, workdir=workdir, clone=clone,
+                               extra_env=extra_env or {})
+    (agent_dir / "launch.json").write_text(json.dumps(spec, indent=2))
+    (agent_dir / "prompt.md").write_text(prompt)
+    transcript = ctx.run_dir / f"{label}.jsonl"
+    with ctx.secrets.on_tmpfs(names) as secrets_dir:
+        status = containers.run_agent(ctx.cfg, name=f"factory-{label}", run_dir=agent_dir,
+                                      secrets_dir=secrets_dir, transcript=transcript,
+                                      timeout_s=_time_limit_s(ctx, settings))
+    return _outcome(ctx, transcript, status is None)
+
+
+def sandbox_user_data(repo: Repo) -> str:
+    httpd = seed.template("httpd-host.conf", FQDN=repo.fqdn)
+    indented = "\n".join("      " + line if line else "" for line in httpd.splitlines())
+    return seed.template("session-user-data.yaml", VM_NAME=repo.vm_name, FQDN=repo.fqdn,
+                         SVC_USER=repo.svc_user, SVC_UID=str(repo.svc_uid),
+                         SVC_GID=str(repo.svc_gid), HTTPD_CONF=indented)
+
+
+def open_sandbox(cfg: Config, repo: Repo, name: str, keep_console: Path | None = None) -> SandboxVM:
+    """A (not yet started) sandbox VM standing in for repo's production host."""
+    return SandboxVM(
+        name=name, disk=base_image.ensure(cfg),
+        session_dir=Path(tempfile.mkdtemp(prefix=f"{name}-", dir="/dev/shm")),
+        scratch_dir=cfg.state("scratch"), cpus=cfg.sandbox["cpus"],
+        memory_mb=cfg.sandbox["memory_mb"], user_data=sandbox_user_data(repo),
+        boot_timeout_s=cfg.sandbox["boot_timeout_minutes"] * 60, keep_console=keep_console)
+
+
+def run_in_sandbox(ctx: RunContext, agent: AgentType, *, label: str, prompt: str,
+                   repo: Repo, extra_env: dict[str, str] | None = None) -> Outcome:
+    settings = ctx.cfg.agents.get(agent.name, AgentSettings())
+    workdir = f"/root/{repo.name}"
+    spec, names = _launch_spec(ctx, agent, settings, workdir=workdir,
+                               clone=[{"repo": repo.github, "dest": workdir}],
+                               extra_env={"FACTORY_SANDBOX": "1", **(extra_env or {})})
+    transcript = ctx.run_dir / f"{label}.jsonl"
+    (ctx.run_dir / f"{label}.prompt.md").write_text(prompt)
+
+    with open_sandbox(ctx.cfg, repo, f"factory-{label}",
+                      keep_console=ctx.run_dir / f"{label}.console.log") as vm:
+        # Everything goes to /run (a tmpfs in the VM), so secrets never touch its disk.
+        vm.put(containers.AGENT_ENTRY.read_bytes(), "/run/factory/agent-entry.py", "700")
+        vm.put(json.dumps(spec, indent=2).encode(), "/run/factory/launch.json")
+        vm.put(prompt.encode(), "/run/factory/prompt.md")
+        for name, value in ctx.secrets.subset(names).items():
+            vm.put(value.encode(), f"/run/factory-secrets/{name}")
+        status = vm.run_streaming("python3 /run/factory/agent-entry.py run /run/factory/launch.json",
+                                  transcript, timeout_s=_time_limit_s(ctx, settings))
+    return _outcome(ctx, transcript, status is None)
+
+
+def health_check(ctx: RunContext) -> SessionResult:
+    """Run a one-line session in the agent container to prove the login works."""
+    d = ctx.run_dir / "health-check"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "prompt.md").write_text("Reply with exactly: OK\n")
+    spec = ctx.provider.health_check_spec("/run/factory/prompt.md")
+    creds = ctx.provider.credential_secrets(ctx.secrets)
+    spec.update(secrets_dir="/run/factory-secrets", secrets_env=creds)
+    (d / "launch.json").write_text(json.dumps(spec, indent=2))
+    transcript = ctx.run_dir / "health-check.jsonl"
+    with ctx.secrets.on_tmpfs(sorted(creds.values())) as secrets_dir:
+        containers.run_agent(ctx.cfg, name="factory-health-check", run_dir=d,
+                             secrets_dir=secrets_dir, transcript=transcript, timeout_s=300)
+    return ctx.provider.read_result(transcript)
+

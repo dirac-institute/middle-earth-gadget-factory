@@ -1,0 +1,251 @@
+# Gadget factory: design
+
+A small software factory: scheduled AI agents that maintain the Middle-earth
+service repositories, with one maintainer reviewing and merging their work.
+This document covers how it fits together and, above all, how it is kept
+in bounds. README.md covers running it.
+
+## Principles
+
+1. **Guardrails are automation, not prompts.** What an agent can't do is
+   decided by where it runs and what it's given: a VM it can't leave, a
+   container with no host access, only the secrets its role needs, and
+   GitHub rules its token can't bypass. Prompts explain the rules; they are
+   never the only thing enforcing them.
+2. **State lives in GitHub.** Each service's issues, PRs and commits are
+   its state. The factory's own state is its issues, PRs and the work-queue
+   issue. The controller keeps only logs and caches locally.
+3. **One switch.** The factory is one container on the host. Started, it
+   runs on its schedule; stopped, nothing of it runs.
+4. **One agent at a time**, started by a schedule.
+5. **The maintainer decides merges and deployments.** That policy is written
+   in exactly one place, `config/autonomy.toml`.
+6. **Replaceable parts.** The AI runtime (Claude Code today) is behind a
+   provider interface; secrets are plain files in a directory; agent types
+   are a list.
+7. **Readable by Python people.** Python for logic, bash only to bootstrap,
+   and heavy comments in everything else (Containerfiles, cloud-init, Apache).
+
+## The pieces
+
+```
+ host (production VM: gadget)
+ ┌───────────────────────────────────────────────────────────────────────┐
+ │ /root/middle-earth-gadget-secrets  (plaintext, root-only)             │
+ │ /var/lib/gadget-factory            (logs, queue, base image, scratch) │
+ │                                                                       │
+ │  controller container "gadget-factory"  (deploy/factory.sh start|stop)│
+ │  ┌─────────────────────────────────────────────────────────────────┐  │
+ │  │ factoryctl scheduler ── at scheduled times ──► cycle.run()      │  │
+ │  │                                                                 │  │
+ │  │  1. preflight: secrets, GitHub token, AI login, disk            │  │
+ │  │  2. prioritizer ──► agent container (podman inside podman)      │  │
+ │  │       claude + gh, clones of all repos; writes queue.md         │  │
+ │  │  3. for each queue entry (one at a time):                       │  │
+ │  │       coder ──► sandbox VM (qemu-kvm, Rocky 10, throwaway disk) │  │
+ │  │       claude + gh as root on a stand-in for the service's host  │  │
+ │  │  4. summary ──► queue issue comment, Slack                      │  │
+ │  └─────────────────────────────────────────────────────────────────┘  │
+ └───────────────────────────────────────────────────────────────────────┘
+                 │ GitHub (issues, PRs, branches)    │ Slack (webhook)
+```
+
+| Piece | Where | What it does |
+|---|---|---|
+| Controller | `factory/`, `images/controller/` | Scheduler, runs, preflight, starting agents, publishing the queue, notifications |
+| Agent runtime | `factory/providers/`, `images/agent/` | How an AI agent is logged in, configured and launched |
+| Agent types | `factory/agents.py`, `prompts/` | Roles: `prioritizer` (container), `coder` (sandbox VM) |
+| Sandbox VMs | `factory/sandbox/`, `templates/sandbox/` | Throwaway stand-ins for production hosts |
+| Secrets | `factory/secrets.py`, SECRETS.md | Plaintext files on the host; in memory everywhere else |
+| Policy | `config/autonomy.toml` | What agents may decide: merging, deploying |
+| Config | `config/factory.toml` | Schedule, budgets, repos, VM sizes, versions |
+
+### The controller container
+
+`deploy/factory.sh` builds and runs one privileged container. It holds
+the controller code, prompts and config, baked into the image at build
+time. Everything an agent runs in is a child of it: agent containers run
+in a podman *inside* this container, with images on a named volume, and
+sandbox VMs are qemu processes it starts. So `deploy/factory.sh stop`
+really stops everything.
+
+Because the code is baked in, an agent can't change the running factory.
+Its PRs to this repo take effect only when the maintainer merges, pulls,
+rebuilds and restarts (README, "Changing the factory").
+
+### A run
+
+`factory/cycle.py`, started by the scheduler at each time in
+`[schedule] times` (or by hand with `factoryctl run-now`). A lock file
+keeps it to one run at a time, and inside a run everything is sequential,
+so only one agent is ever running.
+
+1. **Preflight.** Every secret the run needs is present; the GitHub token
+   works; the AI login works (a one-line session in an agent container);
+   there is enough free disk. If not, Slack gets a message saying what is
+   wrong and exactly how to fix it, and the run stops. A Claude token close
+   to expiry gets a warning a month ahead.
+2. **Prioritize.** The prioritization agent reads every repo's issues and
+   PRs, the maintainer's comments on the queue issue, and earlier run
+   summaries. It ranks and costs the work and writes `queue.md`. The
+   controller publishes that as the queue issue's body.
+3. **Code.** For each entry, in order: a fresh sandbox VM for that repo,
+   one coding agent told to work on **that entry only**. Stop after
+   `max_coding_sessions`, when time runs short, or when a session reports
+   `blocked` (an environment problem that would hit the next one too).
+4. **Summarize.** One line per session, posted to the queue issue and Slack.
+
+Every agent ends with a `FACTORY_RESULT: worked | nothing-to-do |
+needs-input | blocked` line, which the controller reads.
+
+### Why a prioritization agent hands out the work
+
+The nightly agent this replaces (gadget-monitor `nightly/`) chose its own
+work with a fixed rule: feedback on its own PRs first, else the issue
+where it could make the most progress. In practice that kept it busy on
+whatever had feedback rather than what mattered most. Now one agent looks
+across all repos and ranks everything, PR feedback included, by importance
+and cost. Coding agents are handed exactly one item and told not to pick
+another. When the ranking is the maintainer's call, the prioritizer asks:
+a comment on the queue issue plus a Slack ping. It still writes a
+best-guess queue, so the run isn't held up. The maintainer can also steer
+by commenting on the queue issue, which the prioritizer reads every run.
+
+### The agent runtime (and how to replace Claude)
+
+Everything specific to Claude Code is in `factory/providers/claude_code.py`:
+which secret holds the login, the settings file to write, the command line,
+how to read a session's result, how to tell a rejected login from other
+failures, and how a person renews the login. The provider produces a *launch
+spec* (JSON). `images/agent/agent-entry.py` follows it inside the agent's
+container or VM; it knows nothing about Claude. To move to another runtime
+(a local model, another vendor): write a new `Provider`, install its tool in
+`images/agent/install-agent-tools.sh`, and set `[agent_runtime] provider`.
+
+Login uses a long-lived token from `claude setup-token`, not the
+`~/.claude/.credentials.json` login. That file's refresh token rotates each
+time it is used, so copies of it in several containers and VMs would
+invalidate each other. A setup-token token doesn't rotate, so every agent
+can use a copy, and it lasts about a year (SECRETS.md).
+
+The same install script puts the same pinned Claude Code version into both
+the agent container image and the sandbox base image. Changing the version
+is a one-line, reviewed change in `config/factory.toml`, and both images
+rebuild themselves when it changes (their names include a hash of their
+inputs).
+
+### Sandbox VMs
+
+A coding agent works inside a VM made to stand in for its service's
+production host. It can run `init.sh`, deploy with podman compose, break
+things and try again, and the VM is thrown away afterwards.
+
+- **Base image** (`factory/sandbox/base_image.py`): Rocky Linux 10
+  GenericCloud (the production OS), plus what production hosts have
+  installed (podman, podman-compose, Apache with mod_ssl, NFS client) and
+  the agent tools. Built once (several minutes), compressed (about 2 GB),
+  rebuilt automatically when its inputs change.
+- **Per session** (`templates/sandbox/session-user-data.yaml`): cloud-init
+  makes the VM look like the service's host: the same hostname and FQDN
+  (resolving to the VM itself), `/root/VM.set` and the service account,
+  `/service/shire` and `/local`, and Apache on 80/443 forwarding to
+  `127.0.0.1:8080` as IT's reverse proxy does.
+- **Throwaway disk.** The base image is opened with `snapshot=on`: qemu
+  writes changes to a temporary file in the scratch directory and deletes
+  it when it exits, even if it is killed. Disk use is the shared base
+  image plus whatever the current session writes.
+- **Network.** qemu user-mode networking: outbound to the internet
+  (packages, image registries, GitHub, the Claude API), and inbound only
+  via an SSH port on the controller's loopback. The controller container
+  has its own network namespace, so the VM can't reach services listening
+  on the host's loopback (Grafana, the gadget stack). It can reach the
+  host's public ports like any internet client can.
+- **Secrets** are piped over SSH into `/run` (a tmpfs) in the VM, never onto
+  its disk or into the cloud-init seed.
+
+The coding agent runs Claude Code directly in the VM as root, not in a
+container inside the VM. A container would put a wall between the agent
+and the machine it's supposed to be testing (`init.sh` has to run on the
+host). The VM is the boundary instead, and it gets the same tools at the
+same versions as the agent container, from the same install script.
+
+#### How close the sandbox is to production
+
+| | Production | Sandbox |
+|---|---|---|
+| OS | Rocky Linux 10 | same (GenericCloud image) |
+| Hostname, FQDN, `/root/VM.set`, service account | IT-provisioned | same values (from `config/factory.toml`) |
+| podman, podman-compose | installed | installed |
+| Reverse proxy | Apache, Let's Encrypt cert (mod_md) | Apache, self-signed cert |
+| Repo checkout | `/root/<repo>` | same |
+| `/service/shire` | NFS share, root_squash, real secrets | empty local dir; agent makes stand-in secrets |
+| Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable as from production |
+| Inbound internet traffic, real TLS | yes | no |
+| GPUs, Globus, host certificates | per service | none: those repos are `sandbox = false` |
+
+The gadget monitor, service example and ZTF archive can be built, deployed
+and exercised end to end this way. Some parts (gadget-monitor's SSH checks
+of other hosts, real backups to NFS) can't be, and agents are told to say
+so in their PRs. GPU, DTN, LSDB and Postgres are left for later (BACKLOG.md).
+
+## Guardrails
+
+| Rule | Enforced by (automation) | Also stated in |
+|---|---|---|
+| Agents don't merge | Repository rulesets requiring a PR and review for `main`. The fine-grained token has no admin rights to bypass them. Deny rules for `gh pr merge` etc., generated from `config/autonomy.toml` | prompts, from `config/autonomy.toml` |
+| Agents don't deploy to production | No agent has a route or credentials to a production host: coders are in a VM; the prioritizer is in a container with only GitHub/Slack/AI tokens; no host SSH keys exist in either | prompts, from `config/autonomy.toml` |
+| Coding happens in a sandbox | The controller only starts coding agents inside a fresh VM, launched by code, with the agent started inside it | `prompts/coder.md` |
+| Sandboxes are ephemeral | `snapshot=on` disk; VM killed and session files removed at session end; everything is a child of the controller container | |
+| One agent at a time | Run lock; sessions run sequentially | |
+| Bounded cost | Per-session time limits and max turns; per-run time and session limits; schedule | |
+| Bounded disk | Preflight refuses to start under 15 GB free; one shared base image; VM writes deleted on exit; logs pruned after 60 days | |
+| Least-privilege secrets | Each agent type lists the secrets it gets; only those reach its tmpfs | |
+| Secrets stay in memory | Read at run start; staged on tmpfs (`/dev/shm` in the controller, `/run` in VMs); removed after each session | |
+| Factory changes are reviewed | The running factory is a built image of the repo; agents can only open PRs | `prompts/prioritizer.md` |
+
+What the maintainer must set up for these to hold (README, "First
+bring-up"): a ruleset on every repo's `main` requiring a pull request, and
+a fine-grained token without administration permission.
+
+Known gaps (each is in BACKLOG.md):
+
+- The agent can read its own tokens (they're in its environment), so a
+  misbehaving agent could misuse them within their permissions. Short-lived,
+  narrower tokens (a GitHub App) would shrink that.
+- Sandbox VMs have unrestricted outbound internet.
+- All agents post as the maintainer's GitHub account, told apart only by a
+  `🤖` marker line.
+- Slack is one-way: the maintainer answers on GitHub.
+- There is no plan-usage budget yet, only time, turn and session limits
+  (the nightly agent's `usage.py` should be ported).
+
+## Changing the factory
+
+The prioritization agent may open small PRs against this repo (prompts,
+config, docs, small fixes); bigger changes become issues. The maintainer
+merges, then on the host:
+
+```bash
+cd /root/gadget-factory && git pull
+deploy/factory.sh build && deploy/factory.sh restart
+```
+
+To add an agent type: an entry in `AGENT_TYPES` (`factory/agents.py`), a
+prompt in `prompts/`, an `[agents.<name>]` section in the config, and a
+call from `factory/cycle.py`.
+
+## Choices and alternatives
+
+- **qemu directly, not libvirt.** One process per VM, started and killed by
+  the controller, inside the controller container. libvirt would add a
+  daemon on the host, and VMs that outlive the container.
+- **`claude -p` (headless) rather than background sessions.** Each session
+  is a subprocess with a time limit and a JSON transcript. The nightly
+  agent's `claude --bg` sessions needed idle polling and one-time interactive
+  setup. The cost: you can't attach to a running session. You can follow
+  the transcript, and use `factoryctl sandbox` to poke at a VM yourself.
+- **Podman inside the controller container**, rather than giving it the
+  host's podman socket, so agent containers can't outlive it and the host's
+  own containers (the gadget stack) are out of the controller's reach.
+- **The work queue as markdown in an issue**, so the maintainer can read and
+  argue with it where the rest of the work lives.

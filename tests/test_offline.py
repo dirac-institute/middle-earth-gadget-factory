@@ -1,0 +1,140 @@
+"""Offline tests: the controller's logic with podman, qemu, GitHub and Slack faked.
+
+    python3 -m unittest discover -s tests
+
+Nothing here starts a container or VM or talks to the network, so it is
+safe to run anywhere (including on the production host).
+"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from factory import agents, autonomy, config, cycle, prompts, scheduler, workqueue  # noqa: E402
+from factory.providers.base import SessionResult  # noqa: E402
+
+RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / "secrets").mkdir()
+        for name in ("github-token", "claude-oauth-token"):
+            (root / "secrets" / name).write_text("fake\n")
+        env = {"FACTORY_STATE_DIR": str(root / "state"), "FACTORY_SECRETS_DIR": str(root / "secrets")}
+        with mock.patch.dict(os.environ, env):
+            self.cfg = config.load()
+        self.cfg.queue_issue = "o/factory#1"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class TestPieces(Base):
+    def test_autonomy_is_in_every_prompt_and_settings(self):
+        text = autonomy.prompt_text(self.cfg.autonomy)
+        self.assertIn("never merge", text)
+        self.assertIn("Bash(gh pr merge:*)", autonomy.deny_rules(self.cfg.autonomy))
+        p = prompts.render(self.cfg, "coder", REPO="o/r", REPO_NAME="r", FQDN="h", ITEM_REF="o/r#1",
+                           ITEM_NUMBER="1", ITEM_KIND="issue", ITEM_TITLE="@NOT_A_PLACEHOLDER@",
+                           ITEM_URL="u", ITEM_NOTE="n")
+        self.assertIn(text, p)
+        self.assertIn("@NOT_A_PLACEHOLDER@", p)
+
+    def test_missing_placeholder_is_an_error(self):
+        with self.assertRaises(ValueError):
+            prompts.render(self.cfg, "coder", REPO="o/r")
+
+    def test_queue_parse(self):
+        q = workqueue.parse("intro\n2. a/b#3 — cost M — later\n1. a/c#9 — cost S — first\n- a/d#1 not queued\n")
+        self.assertEqual([e.ref for e in q], ["a/c#9", "a/b#3"])
+        self.assertEqual(q[0].note, "cost S — first")
+
+    def test_schedule(self):
+        self.cfg.schedule_times = ["01:00", "23:30"]
+        self.assertEqual(scheduler.due_slot(self.cfg, datetime(2026, 1, 2, 1, 5), ""), "2026-01-02 01:00")
+        self.assertIsNone(scheduler.due_slot(self.cfg, datetime(2026, 1, 2, 1, 5), "2026-01-02 01:00"))
+        self.assertIsNone(scheduler.due_slot(self.cfg, datetime(2026, 1, 2, 2, 30), ""))
+        # A window that runs past midnight.
+        self.assertEqual(scheduler.due_slot(self.cfg, datetime(2026, 1, 3, 0, 10), "2026-01-02 01:00"),
+                         "2026-01-02 23:30")
+
+
+class TestRun(Base):
+    """A whole run, with each outside system replaced by a fake."""
+
+    def fake_container(self, cfg, *, name, run_dir, secrets_dir, transcript, timeout_s):
+        spec = json.loads((run_dir / "launch.json").read_text())
+        # Secrets are on a tmpfs directory and only the ones asked for.
+        self.assertTrue(str(secrets_dir).startswith("/dev/shm/"))
+        self.assertEqual(sorted(os.listdir(secrets_dir)), sorted(set(spec["secrets_env"].values())))
+        if name == "factory-health-check":
+            transcript.write_text(RESULT.format(json.dumps("OK")))
+        else:
+            self.assertIn("bypassPermissions", spec["argv"])
+            self.assertIn("Bash(gh pr merge:*)", spec["home_files"][".claude/settings.json"]["permissions"]["deny"])
+            (run_dir / "out" / "queue.md").write_text(
+                "1. dirac-institute/middle-earth-ztf#12 — cost S — first\n"
+                "2. dirac-institute/middle-earth-gpu#3 — cost S — no sandbox, must be skipped\n"
+                "3. dirac-institute/middle-earth-service-example#5 — cost M — second\n")
+            transcript.write_text(RESULT.format(json.dumps("queued\nFACTORY_RESULT: worked")))
+        return 0
+
+    def fake_sandbox(self, ctx, agent, *, label, prompt, repo, extra_env=None):
+        self.sandboxed.append((repo.name, label))
+        self.assertIn("Work only on this item", prompt)
+        s = SessionResult(True, "done\nFACTORY_RESULT: worked", False)
+        return agents.Outcome(s, "worked", ctx.run_dir / f"{label}.jsonl")
+
+    def test_full_run(self):
+        self.sandboxed = []
+        gh = mock.MagicMock()
+        gh.whoami.return_value = "someone"
+        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
+        with mock.patch("factory.containers.run_agent", self.fake_container), \
+             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
+             mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post") as post:
+            self.assertTrue(cycle.run(self.cfg))
+        # The gpu repo has no sandbox, so it is skipped; order is the queue's.
+        self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
+                                          ("middle-earth-service-example", "coder-2")])
+        gh.set_issue_body.assert_called_once()
+        gh.comment.assert_called_once()
+        self.assertIn("coding session(s)", post.call_args[0][1])
+
+    def test_missing_secret_aborts_and_notifies(self):
+        (self.cfg.secrets_dir / "claude-oauth-token").unlink()
+        with mock.patch("factory.cycle.GitHub"), \
+             mock.patch("factory.notify.post") as post, \
+             mock.patch("factory.containers.run_agent") as run_agent:
+            cycle.run(self.cfg)
+        run_agent.assert_not_called()
+        self.assertIn("needs you", post.call_args[0][1])
+
+    def test_rejected_login_aborts_with_refresh_instructions(self):
+        def rejected(cfg, *, transcript, **kw):
+            transcript.write_text('{"type":"result","subtype":"success","is_error":true,'
+                                  '"result":"Invalid API key · Please run /login"}\n')
+            return 1
+        gh = mock.MagicMock()
+        with mock.patch("factory.containers.run_agent", rejected), \
+             mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post") as post:
+            cycle.run(self.cfg)
+        self.assertIn("setup-token", post.call_args[0][1])
+        gh.set_issue_body.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

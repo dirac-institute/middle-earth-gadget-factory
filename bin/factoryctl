@@ -1,0 +1,16 @@
+#!/bin/bash
+# factoryctl: run the factory's Python command line (factory/__main__.py).
+#
+# This wrapper only finds the repo checkout it lives in and starts Python
+# there; all the logic is in Python. See `factoryctl --help`.
+set -euo pipefail
+
+# The repo root is the parent of this script's directory (bin/..).
+# BASH_SOURCE[0] is this script's path, even when called through a symlink's
+# directory; readlink -f resolves the symlink itself.
+FACTORY_ROOT="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
+
+cd "$FACTORY_ROOT"
+# exec replaces this shell with Python, so signals (Ctrl-C, podman stop)
+# go straight to it.
+exec python3 -m factory "$@"

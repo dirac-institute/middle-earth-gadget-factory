@@ -1,0 +1,27 @@
+# The agent container image: Claude Code, gh, git and Python on Rocky Linux 10.
+#
+# Agents that don't need a machine of their own (the prioritization agent,
+# GitHub-only admin tasks) run in a container of this image. Agents that
+# write code run in a sandbox VM instead; the VM's base image gets the same
+# tools from the same install script (install-agent-tools.sh).
+#
+# The image holds no secrets and no login. At run time the controller mounts
+# a tmpfs directory with just the secrets this agent needs, plus the launch
+# spec and prompt, and runs agent-entry.py (see factory/containers.py).
+#
+# Built by the controller inside its own container (factory/containers.py,
+# ensure_agent_image), tagged with a hash of this directory and the Claude
+# Code version, so a change to either builds a new image.
+#
+# "FROM" picks the starting image; each "RUN" runs a command and saves the
+# result as a new layer; "ARG" is a value passed in with --build-arg.
+
+FROM quay.io/rockylinux/rockylinux:10
+
+ARG CLAUDE_CODE_VERSION
+
+COPY install-agent-tools.sh /opt/agent/install-agent-tools.sh
+RUN bash /opt/agent/install-agent-tools.sh && dnf clean all
+
+# Agents run as root inside the container; the container is the boundary.
+WORKDIR /work

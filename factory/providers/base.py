@@ -1,0 +1,60 @@
+"""What the factory needs from an AI agent runtime.
+
+Everything specific to one runtime (Claude Code today; perhaps a local model
+later) lives in a Provider subclass: which secrets hold its credentials, how
+its home directory is set up, the command line that runs one agent session,
+and how to read the session's result. The rest of the factory only talks to
+this interface.
+
+A provider doesn't run anything itself. It produces a "launch spec": a plain
+dict, saved as launch.json, that images/agent/agent-entry.py follows inside
+the agent's container or sandbox VM. See that file for the fields.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..secrets import Secrets
+
+
+@dataclass
+class SessionResult:
+    ok: bool              # the session ran to its end without a runtime error
+    text: str             # the agent's final message
+    auth_failed: bool     # the runtime said its login was rejected
+    detail: str = ""      # error detail for the log
+
+
+class Provider(ABC):
+    name = ""
+
+    @abstractmethod
+    def credential_secrets(self, secrets: Secrets) -> dict[str, str]:
+        """{ENV_VAR: secret file name} for the runtime's login."""
+
+    @abstractmethod
+    def credential_problems(self, secrets: Secrets) -> list[str]:
+        """Problems with the stored login a person must fix (empty if fine)."""
+
+    @abstractmethod
+    def refresh_instructions(self) -> str:
+        """How a person renews the login, for Slack messages."""
+
+    @abstractmethod
+    def launch_spec(self, *, model: str, max_turns: int, deny_rules: list[str],
+                    workdir: str, prompt_file: str) -> dict:
+        """The runtime part of a launch spec (argv, env, home_files)."""
+
+    @abstractmethod
+    def health_check_spec(self, prompt_file: str) -> dict:
+        """A launch spec for a tiny session that only proves the login works."""
+
+    @abstractmethod
+    def read_result(self, transcript: Path) -> SessionResult:
+        """Read a finished session's output (as saved by the controller)."""
+
+    @abstractmethod
+    def install_script_env(self) -> dict[str, str]:
+        """Env vars for images/agent/install-agent-tools.sh (e.g. the version)."""
