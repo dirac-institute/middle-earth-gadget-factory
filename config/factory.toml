@@ -155,7 +155,9 @@ workspace = "none"
 
 [[repos]]
 name = "middle-earth-gpu"
-github = "lincc-frameworks/middle-earth-gpu"
+# The real repo. lincc-frameworks/middle-earth-gpu is a fork that exists only
+# so lincc-frameworks' GitHub Actions runners can run its CI; work happens here.
+github = "dirac-institute/middle-earth-gpu"
 workspace = "none"
 
 [[repos]]
