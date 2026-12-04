@@ -96,6 +96,15 @@ case "${1:-}" in
         fi
         ;;
     logs)    podman logs -f "$NAME" ;;
-    ctl)     shift; podman exec -it "$NAME" factoryctl "$@" ;;
+    ctl)
+        shift
+        # -t (a terminal) only when we have one: interactive commands like
+        # `ctl login` need it, and scripts or pipes can't provide it.
+        if [ -t 0 ]; then
+            podman exec -it "$NAME" factoryctl "$@"
+        else
+            podman exec -i "$NAME" factoryctl "$@"
+        fi
+        ;;
     *)       sed -n '2,15p' "$0"; exit 2 ;;
 esac
