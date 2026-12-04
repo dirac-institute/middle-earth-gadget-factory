@@ -43,8 +43,9 @@ Commands inside the container go through `deploy/factory.sh ctl ...`:
 
 ```bash
 deploy/factory.sh ctl check                 # secrets, GitHub, AI login, disk
+deploy/factory.sh ctl login                 # log the factory in to Claude again (SECRETS.md)
 deploy/factory.sh ctl prepare               # build the agent image and the sandbox base image now
-deploy/factory.sh ctl run-now               # a full run now
+deploy/factory.sh ctl run-now               # a work session now
 deploy/factory.sh ctl run-now --prioritize-only
 deploy/factory.sh ctl run-now --item dirac-institute/middle-earth-ztf#12
 deploy/factory.sh ctl sandbox --repo middle-earth-service-example   # a VM to look around in
@@ -54,9 +55,10 @@ deploy/factory.sh ctl show-prompt coder     # see what an agent is told
 
 Each run's files are in `/var/lib/gadget-factory/runs/<date_time>/`:
 `run.log` (the controller's account of the run, including each agent's
-final summary), `prioritizer.jsonl` and `coder-N.jsonl` (full agent
+final summary), `prioritizer-opening.jsonl`, `coder-N.jsonl` and
+`prioritizer-closing.jsonl` (full agent
 transcripts, one JSON event per line), `coder-N.console.log` (the VM's
-console) and `prioritizer/out/queue.md`. Runs are kept 60 days.
+console) and `prioritizer-*/out/queue.md`. Runs are kept 60 days.
 
 Follow a session while it runs:
 
@@ -81,8 +83,9 @@ None of the container or VM parts have been run yet. The code was written
 on the production host without changing it. Bring it up in this order,
 watching each step:
 
-1. **Secrets.** Create `/root/middle-earth-gadget-secrets` as SECRETS.md
-   says, with `github-token`, `claude-oauth-token` and `slack-webhook-url`.
+1. **Secrets.** `/root/middle-earth-gadget-secrets` exists with
+   `github-token` (done). Add `slack-webhook-url` (SECRETS.md). The Claude
+   login comes in step 5.
 2. **GitHub.** Done: the factory repo and its queue issue
    (dirac-institute/middle-earth-gadget-factory#1, set in `[github]
    queue_issue`) exist, and every dirac-institute repo has the `main`
@@ -98,10 +101,13 @@ watching each step:
      settings);
    - the Claude Code installer accepts the pinned version;
    - the base image build: download, boot, SSH, package install, power-off.
-5. `deploy/factory.sh ctl check`: the health check runs `claude -p` in an
-   agent container with the token. Unverified: that a `setup-token` token
-   works for this enterprise seat, and that `.claude.json` skips every
-   first-run prompt.
+5. `deploy/factory.sh ctl login` (SECRETS.md): log the factory in, which
+   ends with the same check as `deploy/factory.sh ctl check`. Unverified:
+   that `claude auth login` works headless in the container (URL and pasted
+   code), whether the DiRAC seat needs `--sso`, that the login file alone
+   is enough (no other state from `~/.claude.json`), that `.claude.json`
+   skips every first-run prompt, and whether a second login of the same
+   account logs out your own Claude sessions.
 6. `deploy/factory.sh ctl sandbox --repo middle-earth-service-example`, then
    SSH in (the command is printed) and run that repo's `init.sh` and
    `podman compose up -d --build` by hand; check `curl -k https://<fqdn>/`.

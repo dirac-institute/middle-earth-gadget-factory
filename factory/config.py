@@ -34,7 +34,7 @@ class AgentSettings:
 class Config:
     secrets_dir: Path
     state_dir: Path
-    schedule_times: list[str]
+    schedule_times: dict[str, list[str]]   # run kind -> times of day
     start_window_minutes: int
     run_limit_minutes: int
     min_minutes_for_session: int
@@ -78,7 +78,9 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
     return Config(
         secrets_dir=Path(secrets_dir),
         state_dir=Path(state_dir),
-        schedule_times=list(sched["times"]),
+        schedule_times={"session": list(sched.get("session_times", [])),
+                        "prioritize": list(sched.get("prioritize_times", [])),
+                        "login-check": list(sched.get("login_check_times", []))},
         start_window_minutes=sched["start_window_minutes"],
         run_limit_minutes=sched["run_limit_minutes"],
         min_minutes_for_session=sched["min_minutes_for_session"],

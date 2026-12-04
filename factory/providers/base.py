@@ -1,10 +1,10 @@
 """What the factory needs from an AI agent runtime.
 
 Everything specific to one runtime (Claude Code today; perhaps a local model
-later) lives in a Provider subclass: which secrets hold its credentials, how
-its home directory is set up, the command line that runs one agent session,
-and how to read the session's result. The rest of the factory only talks to
-this interface.
+later) lives in a Provider subclass: which secrets hold its login and where
+they go, how its home directory is set up, the command line that runs one
+agent session, how to read the session's result, and how a person logs it
+in again. The rest of the factory only talks to this interface.
 
 A provider doesn't run anything itself. It produces a "launch spec": a plain
 dict, saved as launch.json, that images/agent/agent-entry.py follows inside
@@ -29,18 +29,34 @@ class SessionResult:
 
 class Provider(ABC):
     name = ""
+    # The directory under $HOME holding the runtime's state, including the
+    # login files. The controller keeps it after a container session so it
+    # can collect a refreshed login.
+    state_dir = ""
 
     @abstractmethod
-    def credential_secrets(self, secrets: Secrets) -> dict[str, str]:
-        """{ENV_VAR: secret file name} for the runtime's login."""
+    def credential_files(self) -> dict[str, str]:
+        """{path under $HOME: secret name}: login files copied in for each session.
+
+        The runtime may update them during the session (a refreshed login);
+        the controller copies them back to the secrets directory afterwards.
+        """
+
+    @abstractmethod
+    def valid_credentials(self, name: str, text: str) -> bool:
+        """Is this (copied back) login file complete and usable?"""
 
     @abstractmethod
     def credential_problems(self, secrets: Secrets) -> list[str]:
-        """Problems with the stored login a person must fix (empty if fine)."""
+        """Warnings about the stored login a person should act on (empty if fine)."""
 
     @abstractmethod
     def refresh_instructions(self) -> str:
-        """How a person renews the login, for Slack messages."""
+        """How a person logs the factory in again, for Slack messages."""
+
+    @abstractmethod
+    def login_argv(self, sso: bool) -> list[str]:
+        """The interactive command that logs in, run by `factoryctl login`."""
 
     @abstractmethod
     def launch_spec(self, *, model: str, max_turns: int, deny_rules: list[str],
@@ -59,7 +75,3 @@ class Provider(ABC):
     @abstractmethod
     def read_result(self, transcript: Path) -> SessionResult:
         """Read a finished session's output (as saved by the controller)."""
-
-    @abstractmethod
-    def install_script_env(self) -> dict[str, str]:
-        """Env vars for images/agent/install-agent-tools.sh (e.g. the version)."""

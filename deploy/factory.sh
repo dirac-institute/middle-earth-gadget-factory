@@ -21,7 +21,9 @@ set -euo pipefail
 # ${VAR:-default} means: $VAR if it's set, otherwise the default.
 NAME=gadget-factory
 IMAGE=localhost/gadget-factory:latest
-# Plaintext secret files, one per secret (see SECRETS.md). Mounted read-only.
+# Plaintext secret files, one per secret (see SECRETS.md). Mounted writable:
+# the controller saves the Claude login back there each time Claude Code
+# refreshes it (the old one stops working when it does).
 FACTORY_SECRETS="${FACTORY_SECRETS:-/root/middle-earth-gadget-secrets}"
 # Run logs, the work queue, the sandbox base image, VM scratch space.
 FACTORY_STATE="${FACTORY_STATE:-/var/lib/gadget-factory}"
@@ -64,7 +66,7 @@ start() {
         --tz=local \
         --restart=unless-stopped \
         --shm-size=256m \
-        -v "$FACTORY_SECRETS:/secrets:ro" \
+        -v "$FACTORY_SECRETS:/secrets" \
         -v "$FACTORY_STATE:/state" \
         -v "$CONTAINERS_VOLUME:/var/lib/containers" \
         "$IMAGE"

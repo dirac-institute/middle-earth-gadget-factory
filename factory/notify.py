@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import urllib.request
+from pathlib import Path
 
 from .secrets import Secrets
 
@@ -33,6 +35,44 @@ def post(secrets: Secrets | None, text: str) -> bool:
         return False
 
 
-def needs_human(secrets: Secrets | None, what: str, fix: str) -> None:
-    """A problem only a person can fix. `fix` says what to do."""
+# Where needs_human() remembers what it has already said (set by configure()).
+_seen_file: Path | None = None
+REMIND_HOURS = 24
+
+
+def configure(state_dir: Path) -> None:
+    global _seen_file
+    _seen_file = state_dir / "notified.json"
+
+
+def _load_seen() -> dict:
+    try:
+        return json.loads(_seen_file.read_text())
+    except (AttributeError, OSError, ValueError):
+        return {}
+
+
+def needs_human(secrets: Secrets | None, what: str, fix: str, key: str | None = None) -> None:
+    """A problem only a person can fix. `fix` says what to do.
+
+    With a `key` (e.g. "claude-login"), the same problem is posted once and
+    then at most every REMIND_HOURS until resolved(key) is called, so a
+    problem that persists across checks doesn't flood Slack.
+    """
+    if key and _seen_file:
+        seen = _load_seen()
+        if time.time() - seen.get(key, 0) < REMIND_HOURS * 3600:
+            log.info("notify: %s (already reported; not posting again yet)", what)
+            return
+        seen[key] = time.time()
+        _seen_file.write_text(json.dumps(seen))
     post(secrets, f":warning: *Gadget factory needs you*: {what}\n*To fix:* {fix}")
+
+
+def resolved(secrets: Secrets | None, key: str, text: str) -> None:
+    """A problem reported under `key` is fixed: say so, once."""
+    seen = _load_seen()
+    if key in seen and _seen_file:
+        del seen[key]
+        _seen_file.write_text(json.dumps(seen))
+        post(secrets, f":white_check_mark: {text}")

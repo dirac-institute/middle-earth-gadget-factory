@@ -48,12 +48,19 @@ def ensure_agent_image(cfg: Config) -> str:
 
 
 def run_agent(cfg: Config, *, name: str, run_dir: Path, secrets_dir: Path,
-              transcript: Path, timeout_s: int) -> int | None:
+              transcript: Path, timeout_s: int, state_dir: tuple[Path, str] | None = None,
+              interactive_argv: list[str] | None = None) -> int | None:
     """Run agent-entry.py with run_dir/launch.json; save stdout to transcript.
 
     run_dir is mounted at /run/factory and must hold launch.json and the
     prompt; secrets_dir (on tmpfs) is mounted read-only at /run/factory-secrets.
+    state_dir, (host directory, path in the container), keeps the agent
+    runtime's state directory after the container is gone, so the controller
+    can collect a refreshed login from it.
     Returns the exit status, or None if it was stopped for running too long.
+
+    With interactive_argv, run that command on the terminal instead (for
+    `factoryctl login`), with no launch spec and no transcript.
     """
     image = ensure_agent_image(cfg)
     (run_dir / "agent-entry.py").write_bytes(AGENT_ENTRY.read_bytes())
@@ -62,8 +69,12 @@ def run_agent(cfg: Config, *, name: str, run_dir: Path, secrets_dir: Path,
     cmd = ["podman", "run", "--rm", "--name", name, "--network", "host",
            "--security-opt", "label=disable",
            "-v", f"{run_dir}:/run/factory",
-           "-v", f"{secrets_dir}:/run/factory-secrets:ro",
-           image, "python3", "/run/factory/agent-entry.py", "run", "/run/factory/launch.json"]
+           "-v", f"{secrets_dir}:/run/factory-secrets:ro"]
+    if state_dir:
+        cmd += ["-v", f"{state_dir[0]}:{state_dir[1]}"]
+    if interactive_argv:
+        return subprocess.run(cmd[:3] + ["-it"] + cmd[3:] + [image, *interactive_argv]).returncode
+    cmd += [image, "python3", "/run/factory/agent-entry.py", "run", "/run/factory/launch.json"]
     log.info("starting agent container %s", name)
     with open(transcript, "wb") as out:
         proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)

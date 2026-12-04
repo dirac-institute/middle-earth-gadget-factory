@@ -1,19 +1,27 @@
-"""One factory run: checks, prioritization, then coding sessions.
+"""Factory runs.
 
-    preflight     secrets present, GitHub token works, AI login works,
-                  enough disk. Anything wrong goes to Slack and stops the run.
-    prioritize    the prioritization agent writes the work queue; the
-                  controller publishes it to the queue issue.
-    code          for each queue entry, in order: one coding agent in a fresh
-                  sandbox VM, until the run's session or time budget is used.
-    summarize     a summary of the run goes to the log, the queue issue
-                  and Slack.
+A run is one of these kinds (each started by the scheduler, or by hand with
+`factoryctl run-now`):
+
+    session       a work session: prioritize, then coding sessions down the
+                  queue, then prioritize again, so the queue the maintainer
+                  sees during the day reflects the night's work
+    prioritize    the prioritization agent only
+    login-check   preflight only, posting to Slack only if something needs
+                  fixing (so a dead login is found during the day, not at 1 AM)
+
+and, by hand only, a coding session on one named item (`--item`).
+
+Every run starts with the preflight: secrets present, GitHub token works,
+AI login works, enough disk. Anything wrong goes to Slack (once, then a
+daily reminder) and stops the run.
 
 Only one run happens at a time (a lock file), and within a run only one
 agent runs at a time: everything here is sequential.
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import logging
 import shutil
@@ -30,59 +38,86 @@ from .secrets import MissingSecret, Secrets
 
 log = logging.getLogger(__name__)
 
+KINDS = ("session", "prioritize", "login-check")
 MIN_FREE_GB = 15        # don't start without this much free disk under state_dir
 KEEP_RUNS_DAYS = 60
 # Coding session results after which the run stops: the problem is in the
 # environment, so later sessions would fail the same way.
 STOP_RESULTS = {"blocked"}
 
+# Keys for notify.needs_human, so each problem is reported once (plus a
+# daily reminder) rather than at every check.
+LOGIN = "claude-login"
+
 
 class RunAborted(Exception):
     pass
 
 
-def run(cfg: Config, *, item: str | None = None, prioritize_only: bool = False) -> bool:
-    """One run. With `item` (owner/repo#N), skip prioritization and code just that.
+@contextlib.contextmanager
+def run_lock(cfg: Config):
+    """Yield True if we got the run lock (no other run or login is going)."""
+    with open(cfg.state() / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def new_context(cfg: Config, run_dir: Path) -> agents.RunContext:
+    notify.configure(cfg.state())
+    return agents.RunContext(cfg=cfg, secrets=Secrets.load(cfg.secrets_dir),
+                             provider=providers.get(cfg), run_dir=run_dir,
+                             deadline=time.monotonic() + cfg.run_limit_minutes * 60)
+
+
+def run(cfg: Config, kind: str = "session", *, item: str | None = None) -> bool:
+    """One run of the given kind; with `item` (owner/repo#N), code just that.
 
     Returns False if another run holds the lock.
     """
-    lock = open(cfg.state() / "lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        log.warning("another run is in progress; not starting")
-        return False
-
-    run_id = datetime.now().strftime("%Y-%m-%d_%H%M%S")
-    run_dir = cfg.state("runs", run_id)
-    handler = logging.FileHandler(run_dir / "run.log")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    logging.getLogger().addHandler(handler)
-    secrets = None
-    try:
-        log.info("run %s starting", run_id)
-        _prune_old_runs(cfg)
-        secrets = Secrets.load(cfg.secrets_dir)
-        ctx = agents.RunContext(cfg=cfg, secrets=secrets, provider=providers.get(cfg),
-                                run_dir=run_dir,
-                                deadline=time.monotonic() + cfg.run_limit_minutes * 60)
-        gh = preflight(ctx)
-        if item:
-            entries = [workqueue.Entry(1, *split_ref(item), "requested by hand")]
-        else:
-            entries = prioritize(ctx, gh)
-        results = [] if prioritize_only else code(ctx, gh, entries)
-        summarize(ctx, gh, run_id, entries, results)
-    except RunAborted as e:
-        log.error("run aborted: %s", e)
-    except Exception as e:  # noqa: BLE001 -- report anything unexpected, then stop
-        log.exception("run failed")
-        notify.needs_human(secrets, f"run {run_id} crashed: {type(e).__name__}: {e}",
-                           f"see {run_dir}/run.log in the controller's state directory")
-    finally:
-        logging.getLogger().removeHandler(handler)
-        handler.close()
-        lock.close()
+    with run_lock(cfg) as got:
+        if not got:
+            log.warning("another run is in progress; not starting")
+            return False
+        run_id = datetime.now().strftime("%Y-%m-%d_%H%M%S") + f"_{kind if not item else 'item'}"
+        run_dir = cfg.state("runs", run_id)
+        handler = logging.FileHandler(run_dir / "run.log")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logging.getLogger().addHandler(handler)
+        ctx = None
+        try:
+            log.info("run %s starting", run_id)
+            _prune_old_runs(cfg)
+            ctx = new_context(cfg, run_dir)
+            gh = preflight(ctx)
+            if kind == "login-check":
+                return True
+            if item:
+                entries = [workqueue.Entry(1, *split_ref(item), "requested by hand")]
+                results = code(ctx, gh, entries, reserve_minutes=0)
+            elif kind == "prioritize":
+                entries = prioritize(ctx, gh, "standalone")
+                results = []
+            else:
+                entries = prioritize(ctx, gh, "opening")
+                reserve = cfg.agents["prioritizer"].time_limit_minutes
+                results = code(ctx, gh, entries, reserve_minutes=reserve)
+                if results:
+                    entries = prioritize(ctx, gh, "closing", results)
+            summarize(ctx, gh, run_id, entries, results)
+        except RunAborted as e:
+            log.error("run aborted: %s", e)
+        except Exception as e:  # noqa: BLE001 -- report anything unexpected, then stop
+            log.exception("run failed")
+            notify.needs_human(ctx.secrets if ctx else None,
+                               f"run {run_id} crashed: {type(e).__name__}: {e}",
+                               f"see {run_dir}/run.log in the factory's state directory")
+        finally:
+            logging.getLogger().removeHandler(handler)
+            handler.close()
     return True
 
 
@@ -99,42 +134,69 @@ def preflight(ctx: agents.RunContext) -> GitHub:
     """Check everything a person might need to fix. Returns a GitHub client."""
     cfg, secrets, provider = ctx.cfg, ctx.secrets, ctx.provider
 
-    def abort(what: str, fix: str):
-        notify.needs_human(secrets, what, fix)
+    def abort(what: str, fix: str, key: str):
+        notify.needs_human(secrets, what, fix, key=key)
         raise RunAborted(what)
 
     try:
         gh = GitHub(secrets.get("github-token"))
-        for name in provider.credential_secrets(secrets).values():
-            secrets.get(name)
     except MissingSecret as e:
-        abort(str(e), f"add it to the secrets directory as SECRETS.md describes")
+        abort(str(e), "add it to the secrets directory as SECRETS.md describes", "github-token")
+    for name in provider.credential_files().values():
+        if not secrets.has(name):
+            abort("the factory has no Claude login", provider.refresh_instructions(), LOGIN)
 
     try:
         log.info("GitHub token belongs to %s", gh.whoami())
     except GitHubError as e:
         abort(f"the GitHub token doesn't work ({e})",
-              "make a new fine-grained token (SECRETS.md) and write it to `github-token`")
-
-    for warning in provider.credential_problems(secrets):
-        notify.needs_human(secrets, warning, provider.refresh_instructions())
+              "make a new fine-grained token (SECRETS.md) and write it to `github-token`",
+              "github-token")
 
     free = base_image.free_gb(cfg.state_dir)
     if free < MIN_FREE_GB:
         abort(f"only {free:.1f} GB free under the state directory (need {MIN_FREE_GB})",
-              "free some disk on the host")
+              "free some disk on the host", "disk")
 
     check = agents.health_check(ctx)
     if not check.ok:
         if check.auth_failed:
-            abort("the AI agent login was rejected", provider.refresh_instructions())
+            abort("the factory's Claude login was rejected (logged out or expired); "
+                  "factory runs are on hold until it's renewed",
+                  provider.refresh_instructions(), LOGIN)
         abort(f"the AI agent health check failed: {check.detail}",
-              f"see {ctx.run_dir}/health-check.jsonl")
+              f"see {ctx.run_dir}/health-check.jsonl", "health-check")
+    notify.resolved(secrets, LOGIN, "The factory's Claude login works again.")
+
+    # Warnings: the run goes ahead, but a person should act soon.
+    for warning in provider.credential_problems(secrets):
+        notify.needs_human(secrets, warning, provider.refresh_instructions(), key=LOGIN + "-expiry")
     log.info("preflight ok")
     return gh
 
 
 # ── prioritize ────────────────────────────────────────────────────────────────
+
+PASS_NOTES = {
+    "opening": (
+        "This is the **start of a work session**. When you finish, the controller "
+        "gives the queue's items, in your order, to coding agents: one item per "
+        "coding session, {max} sessions at most. Then you run again to close the "
+        "session."),
+    "closing": (
+        "This is the **end of a work session**. The coding sessions that just ran:\n\n"
+        "{results}\n\n"
+        "Rank again in light of what they did and found, for the next session. The "
+        "maintainer reads your queue during the day, before the next session, and "
+        "can steer it then: this is the time to raise any priority calls the "
+        "night's work made necessary (step 3), and to say in the queue file what "
+        "changed since the session started."),
+    "standalone": (
+        "This run is **outside a work session**: no coding follows until the next "
+        "session, which starts from a fresh ranking. Bring the queue up to date "
+        "with whatever has changed (in particular the maintainer's comments)."),
+}
+
 
 def _previous_queue(cfg: Config) -> str:
     try:
@@ -143,27 +205,32 @@ def _previous_queue(cfg: Config) -> str:
         return "(none yet)"
 
 
-def prioritize(ctx: agents.RunContext, gh: GitHub) -> list[workqueue.Entry]:
+def prioritize(ctx: agents.RunContext, gh: GitHub, pass_name: str,
+               results: list[tuple] | None = None) -> list[workqueue.Entry]:
     cfg = ctx.cfg
     rows = "\n".join(f"| {r.github} | {'yes' if r.sandbox else 'no'} |" for r in cfg.repos)
     clone = [{"repo": r.github, "dest": f"/work/repos/{r.name}"} for r in cfg.repos]
     if cfg.factory_repo:
         clone.append({"repo": cfg.factory_repo, "dest": "/work/gadget-factory"})
+    note = PASS_NOTES[pass_name].format(
+        max=cfg.max_coding_sessions,
+        results="\n".join(f"- {e.ref}: {r}" for e, r in results or []) or "- (none)")
     prompt = prompts.render(
         cfg, "prioritizer",
+        PASS_NOTE=note,
         REPOS_TABLE=rows,
         FACTORY_REPO=cfg.factory_repo or "(not on GitHub yet)",
         QUEUE_ISSUE=cfg.queue_issue or "(none set up yet)",
         PREVIOUS_QUEUE=_previous_queue(cfg),
         OUTPUT_FILE="/run/factory/out/queue.md",
-        MAX_SESSIONS=str(cfg.max_coding_sessions),
         MAX_ITEMS=str(max(5, cfg.max_coding_sessions * 2)),
     )
-    outcome = agents.run_in_container(ctx, agents.AGENT_TYPES["prioritizer"], label="prioritizer",
+    label = f"prioritizer-{pass_name}"
+    outcome = agents.run_in_container(ctx, agents.AGENT_TYPES["prioritizer"], label=label,
                                       prompt=prompt, workdir="/work", clone=clone)
-    _check_session(ctx, outcome, "prioritization agent")
+    _check_session(ctx, outcome, f"prioritization agent ({pass_name})")
 
-    queue_file = ctx.run_dir / "prioritizer" / "out" / "queue.md"
+    queue_file = ctx.run_dir / label / "out" / "queue.md"
     if not queue_file.exists():
         raise RunAborted("the prioritization agent wrote no queue")
     text = queue_file.read_text()
@@ -183,8 +250,9 @@ def prioritize(ctx: agents.RunContext, gh: GitHub) -> list[workqueue.Entry]:
 def _check_session(ctx: agents.RunContext, outcome: agents.Outcome, who: str) -> None:
     s = outcome.session
     if s.auth_failed:
-        notify.needs_human(ctx.secrets, f"the {who} was refused by the AI service (login)",
-                           ctx.provider.refresh_instructions())
+        notify.needs_human(ctx.secrets, f"the {who} was logged out of Claude mid-run; "
+                           "factory runs are on hold until the login is renewed",
+                           ctx.provider.refresh_instructions(), key=LOGIN)
         raise RunAborted(f"{who}: login refused")
     log.info("%s finished: ok=%s result=%s %s", who, s.ok, outcome.result or "(none)", s.detail)
     if s.text:
@@ -193,16 +261,21 @@ def _check_session(ctx: agents.RunContext, outcome: agents.Outcome, who: str) ->
 
 # ── code ─────────────────────────────────────────────────────────────────────
 
-def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry]) -> list[tuple]:
-    """Coding sessions down the queue. Returns [(entry, result string)]."""
+def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
+         reserve_minutes: int) -> list[tuple]:
+    """Coding sessions down the queue. Returns [(entry, result string)].
+
+    reserve_minutes is kept free at the end of the run (for the closing
+    prioritization).
+    """
     cfg = ctx.cfg
     results = []
     for entry in entries:
         if len(results) >= cfg.max_coding_sessions:
             log.info("session limit (%d) reached", cfg.max_coding_sessions)
             break
-        if ctx.minutes_left() < cfg.min_minutes_for_session:
-            log.info("under %d minutes left; no more sessions", cfg.min_minutes_for_session)
+        if ctx.minutes_left() - reserve_minutes < cfg.min_minutes_for_session:
+            log.info("not enough time left for another coding session")
             break
         repo = cfg.repo(entry.repo)
         if repo is None or not repo.sandbox:
@@ -230,7 +303,8 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry]) -> 
                                             label=f"coder-{n}", prompt=prompt, repo=repo)
         except SandboxError as e:
             notify.needs_human(ctx.secrets, f"a sandbox VM failed for {entry.ref}: {e}",
-                               f"see {ctx.run_dir}/run.log; try `factoryctl sandbox --repo {repo.name}`")
+                               f"see {ctx.run_dir}/run.log; try `factoryctl sandbox --repo {repo.name}`",
+                               key="sandbox")
             results.append((entry, "sandbox-failed"))
             break
         _check_session(ctx, outcome, f"coding agent ({entry.ref})")
@@ -259,8 +333,3 @@ def summarize(ctx: agents.RunContext, gh: GitHub, run_id: str,
             log.error("couldn't post the run summary: %s", e)
     if ctx.cfg.post_run_summary:
         notify.post(ctx.secrets, text)
-
-
-def last_run_dir(cfg: Config) -> Path | None:
-    runs = sorted(cfg.state("runs").iterdir())
-    return runs[-1] if runs else None

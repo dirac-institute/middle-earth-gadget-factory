@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import autonomy, containers
+from . import autonomy, containers, notify
 from .config import AgentSettings, Config, Repo
 from .providers import Provider, SessionResult
 from .sandbox import base_image, seed
@@ -37,7 +37,7 @@ RESULT_LINE = re.compile(r"FACTORY_RESULT:\s*([a-z-]+)")
 class AgentType:
     name: str
     runs_in: str                 # "container" or "sandbox"
-    secrets_env: dict[str, str]  # {ENV_VAR: secret name}, on top of the runtime's login
+    secrets_env: dict[str, str]  # {ENV_VAR: secret name}; the runtime's login comes on top
 
 
 AGENT_TYPES = {
@@ -77,15 +77,42 @@ def _launch_spec(ctx: RunContext, agent: AgentType, settings: AgentSettings, *,
         deny_rules=autonomy.deny_rules(ctx.cfg.autonomy),
         guard_rules=autonomy.guard_rules(ctx.cfg.autonomy),
         workdir=workdir, prompt_file="/run/factory/prompt.md")
-    creds = ctx.provider.credential_secrets(ctx.secrets)
-    wanted = {**creds, **agent.secrets_env}
     # Slack is optional: an agent just doesn't get it if it isn't set up.
-    wanted = {var: name for var, name in wanted.items()
+    wanted = {var: name for var, name in agent.secrets_env.items()
               if ctx.secrets.has(name) or name != "slack-webhook-url"}
     spec["env"].update({"FACTORY_AGENT_NAME": agent.name, **extra_env})
     spec.update(secrets_dir="/run/factory-secrets", secrets_env=wanted, clone=clone,
                 git={"name": ctx.cfg.git_name, "email": ctx.cfg.git_email})
-    return spec, sorted(set(wanted.values()))
+    names = set(wanted.values()) | set(ctx.provider.credential_files().values())
+    return spec, sorted(names)
+
+
+def collect_credentials(ctx: RunContext, read) -> None:
+    """After a session: save any login the runtime refreshed.
+
+    read(path under $HOME) returns that file's text from the finished
+    session, or None. A refreshed login replaces the old one, which stops
+    working, so failing to save it means the next session is logged out:
+    that gets reported straight away.
+    """
+    for rel, name in ctx.provider.credential_files().items():
+        text = read(rel)
+        if text is None:
+            log.warning("couldn't read %s back from the session", rel)
+            continue
+        text = text.strip()
+        if not ctx.provider.valid_credentials(name, text):
+            log.warning("%s from the session isn't a usable login; keeping the old one", rel)
+            continue
+        if ctx.secrets.has(name) and text == ctx.secrets.get(name):
+            continue
+        try:
+            ctx.secrets.write_back(name, text)
+            log.info("saved the refreshed login (%s)", name)
+        except OSError as e:
+            notify.needs_human(ctx.secrets, f"couldn't save the refreshed Claude login ({e}); "
+                               "the next run will probably be logged out",
+                               ctx.provider.refresh_instructions(), key="login-write-back")
 
 
 def _outcome(ctx: RunContext, transcript: Path, timed_out: bool) -> Outcome:
@@ -108,11 +135,27 @@ def run_in_container(ctx: RunContext, agent: AgentType, *, label: str, prompt: s
     (agent_dir / "launch.json").write_text(json.dumps(spec, indent=2))
     (agent_dir / "prompt.md").write_text(prompt)
     transcript = ctx.run_dir / f"{label}.jsonl"
-    with ctx.secrets.on_tmpfs(names) as secrets_dir:
+    status = _container_session(ctx, label, agent_dir, names, transcript,
+                                _time_limit_s(ctx, settings))
+    return _outcome(ctx, transcript, status is None)
+
+
+def _container_session(ctx: RunContext, label: str, agent_dir: Path, names: list[str],
+                       transcript: Path, timeout_s: int) -> int | None:
+    """Run one agent container session, then collect its refreshed login."""
+    state = ctx.provider.state_dir
+    with ctx.secrets.on_tmpfs(names) as secrets_dir, \
+            tempfile.TemporaryDirectory(prefix="factory-state-", dir="/dev/shm") as keep:
         status = containers.run_agent(ctx.cfg, name=f"factory-{label}", run_dir=agent_dir,
                                       secrets_dir=secrets_dir, transcript=transcript,
-                                      timeout_s=_time_limit_s(ctx, settings))
-    return _outcome(ctx, transcript, status is None)
+                                      timeout_s=timeout_s, state_dir=(Path(keep), f"/root/{state}"))
+
+        def read(rel: str) -> str | None:
+            # rel is under $HOME (/root); the state directory is mounted from `keep`.
+            path = Path(keep) / Path(rel).relative_to(state)
+            return path.read_text() if path.exists() else None
+        collect_credentials(ctx, read)
+    return status
 
 
 def sandbox_user_data(repo: Repo) -> str:
@@ -153,6 +196,11 @@ def run_in_sandbox(ctx: RunContext, agent: AgentType, *, label: str, prompt: str
             vm.put(value.encode(), f"/run/factory-secrets/{name}")
         status = vm.run_streaming("python3 /run/factory/agent-entry.py run /run/factory/launch.json",
                                   transcript, timeout_s=_time_limit_s(ctx, settings))
+
+        def read(rel: str) -> str | None:
+            r = vm.ssh(f"cat /root/{rel}", check=False, timeout=60)
+            return r.stdout if r.returncode == 0 else None
+        collect_credentials(ctx, read)
     return _outcome(ctx, transcript, status is None)
 
 
@@ -162,12 +210,10 @@ def health_check(ctx: RunContext) -> SessionResult:
     d.mkdir(parents=True, exist_ok=True)
     (d / "prompt.md").write_text("Reply with exactly: OK\n")
     spec = ctx.provider.health_check_spec("/run/factory/prompt.md")
-    creds = ctx.provider.credential_secrets(ctx.secrets)
-    spec.update(secrets_dir="/run/factory-secrets", secrets_env=creds)
+    spec.update(secrets_dir="/run/factory-secrets", secrets_env={})
     (d / "launch.json").write_text(json.dumps(spec, indent=2))
     transcript = ctx.run_dir / "health-check.jsonl"
-    with ctx.secrets.on_tmpfs(sorted(creds.values())) as secrets_dir:
-        containers.run_agent(ctx.cfg, name="factory-health-check", run_dir=d,
-                             secrets_dir=secrets_dir, transcript=transcript, timeout_s=300)
+    _container_session(ctx, "health-check", d, sorted(ctx.provider.credential_files().values()),
+                       transcript, timeout_s=300)
     return ctx.provider.read_result(transcript)
 

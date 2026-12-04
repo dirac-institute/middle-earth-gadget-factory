@@ -14,6 +14,11 @@ spec, which the controller's provider (factory/providers/) wrote.
     secrets_env   {ENV_VAR: secret file name}: secrets given to the agent as env vars
     env           {ENV_VAR: value}: other env vars
     home_files    {path under $HOME: JSON value}: config files to write
+    home_secret_files
+                  {path under $HOME: secret file name}: secrets the runtime reads
+                  from a file (a login), copied there with mode 600. The
+                  controller collects them again after the session, in case
+                  the runtime refreshed them.
     git           {"name": ..., "email": ...}: git author; also sets up GitHub
                   HTTPS auth from GH_TOKEN
     clone         [{"repo": "owner/name", "dest": "/path"}]: repos to clone first
@@ -67,6 +72,12 @@ def run(spec_path):
         path = home / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(value, indent=2) + "\n")
+        path.chmod(0o600)
+
+    for rel, name in spec.get("home_secret_files", {}).items():
+        path = home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((secrets_dir / name).read_text())
         path.chmod(0o600)
 
     git = spec.get("git")

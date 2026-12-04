@@ -21,8 +21,7 @@ from pathlib import Path
 # The file names in the secrets directory, and what each one is.
 KNOWN = {
     "github-token": "GitHub fine-grained token: Contents, Issues, Pull requests read/write",
-    "claude-oauth-token": "long-lived Claude token from `claude setup-token`",
-    "anthropic-api-key": "Anthropic API key (alternative to claude-oauth-token)",
+    "claude-credentials.json": "the factory's Claude login; make it with `factoryctl login`",
     "slack-webhook-url": "Slack incoming webhook URL for notifications",
 }
 
@@ -35,9 +34,11 @@ class MissingSecret(Exception):
 
 
 class Secrets:
-    def __init__(self, values: dict[str, str], mtimes: dict[str, float]):
+    def __init__(self, values: dict[str, str], mtimes: dict[str, float],
+                 directory: Path | None = None):
         self._values = values
         self._mtimes = mtimes
+        self.directory = directory
 
     @classmethod
     def load(cls, directory: Path) -> "Secrets":
@@ -47,7 +48,7 @@ class Secrets:
                 if p.is_file() and not p.name.startswith("."):
                     values[p.name] = p.read_text().strip()
                     mtimes[p.name] = p.stat().st_mtime
-        return cls(values, mtimes)
+        return cls(values, mtimes, directory)
 
     def has(self, name: str) -> bool:
         return bool(self._values.get(name))
@@ -62,6 +63,27 @@ class Secrets:
 
     def subset(self, names: list[str]) -> dict[str, str]:
         return {n: self.get(n) for n in names}
+
+    def write_back(self, name: str, value: str) -> None:
+        """Replace a secret, in memory and in the secrets directory.
+
+        For logins the agent runtime refreshed during a session. The file is
+        replaced atomically (write a temporary file, then rename it over the
+        old one), and the previous version is kept as .<name>.prev, which
+        load() ignores.
+        """
+        if value == self._values.get(name):
+            return
+        path = self.directory / name
+        tmp = self.directory / f".{name}.new"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(value)
+        if path.exists():
+            shutil.copy2(path, self.directory / f".{name}.prev")
+        os.replace(tmp, path)
+        self._values[name] = value
+        self._mtimes[name] = time.time()
 
     @contextlib.contextmanager
     def on_tmpfs(self, names: list[str]):

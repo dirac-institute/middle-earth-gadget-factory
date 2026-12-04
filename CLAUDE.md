@@ -9,7 +9,9 @@ images that run agents against the Middle-earth service repos. Read
   factory.
 - `config/autonomy.toml` is the only place the merge/deploy policy is
   written. Never restate that policy in prompts or code (they read it from
-  there), and never propose loosening it.
+  there). Changing it is the maintainer's call: propose a change in an
+  issue, with reasons, if it matters to the work; don't change it in a PR
+  unprompted.
 - Coding style: see "How to write code" in `prompts/common.md`. Python for
   logic; bash only to bootstrap into Python; heavy beginner-level comments
   in Containerfiles, YAML, TOML and Apache config.

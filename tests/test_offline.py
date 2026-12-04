@@ -22,13 +22,18 @@ from factory.providers.base import SessionResult  # noqa: E402
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
 
 
+def login(access):
+    return json.dumps({"claudeAiOauth": {"accessToken": access, "refreshToken": "r-" + access,
+                                         "expiresAt": 0, "refreshTokenExpiresAt": 4102444800000}})
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         (root / "secrets").mkdir()
-        for name in ("github-token", "claude-oauth-token"):
-            (root / "secrets" / name).write_text("fake\n")
+        (root / "secrets" / "github-token").write_text("fake\n")
+        (root / "secrets" / "claude-credentials.json").write_text(login("a1"))
         env = {"FACTORY_STATE_DIR": str(root / "state"), "FACTORY_SECRETS_DIR": str(root / "secrets")}
         with mock.patch.dict(os.environ, env):
             self.cfg = config.load()
@@ -59,13 +64,17 @@ class TestPieces(Base):
         self.assertEqual(q[0].note, "cost S — first")
 
     def test_schedule(self):
-        self.cfg.schedule_times = ["01:00", "23:30"]
-        self.assertEqual(scheduler.due_slot(self.cfg, datetime(2026, 1, 2, 1, 5), ""), "2026-01-02 01:00")
-        self.assertIsNone(scheduler.due_slot(self.cfg, datetime(2026, 1, 2, 1, 5), "2026-01-02 01:00"))
-        self.assertIsNone(scheduler.due_slot(self.cfg, datetime(2026, 1, 2, 2, 30), ""))
+        self.cfg.schedule_times = {"session": ["01:00", "23:30"], "login-check": ["09:00"]}
+        self.assertEqual(scheduler.due(self.cfg, datetime(2026, 1, 2, 1, 5), {}),
+                         ("session", "2026-01-02 01:00"))
+        self.assertIsNone(scheduler.due(self.cfg, datetime(2026, 1, 2, 1, 5),
+                                        {"session": "2026-01-02 01:00"}))
+        self.assertIsNone(scheduler.due(self.cfg, datetime(2026, 1, 2, 2, 30), {}))
+        self.assertEqual(scheduler.due(self.cfg, datetime(2026, 1, 2, 9, 1), {"session": "2026-01-02 01:00"}),
+                         ("login-check", "2026-01-02 09:00"))
         # A window that runs past midnight.
-        self.assertEqual(scheduler.due_slot(self.cfg, datetime(2026, 1, 3, 0, 10), "2026-01-02 01:00"),
-                         "2026-01-02 23:30")
+        self.assertEqual(scheduler.due(self.cfg, datetime(2026, 1, 3, 0, 10), {"session": "2026-01-02 01:00"}),
+                         ("session", "2026-01-02 23:30"))
 
 
 class TestGuard(Base):
@@ -123,11 +132,19 @@ class TestGuard(Base):
 class TestRun(Base):
     """A whole run, with each outside system replaced by a fake."""
 
-    def fake_container(self, cfg, *, name, run_dir, secrets_dir, transcript, timeout_s):
+    def fake_container(self, cfg, *, name, run_dir, secrets_dir, transcript, timeout_s,
+                       state_dir=None, interactive_argv=None):
         spec = json.loads((run_dir / "launch.json").read_text())
         # Secrets are on a tmpfs directory and only the ones asked for.
         self.assertTrue(str(secrets_dir).startswith("/dev/shm/"))
-        self.assertEqual(sorted(os.listdir(secrets_dir)), sorted(set(spec["secrets_env"].values())))
+        wanted = set(spec["secrets_env"].values()) | set(spec["home_secret_files"].values())
+        self.assertEqual(sorted(os.listdir(secrets_dir)), sorted(wanted))
+        self.calls.append(name)
+        # Pretend Claude Code refreshed its login during the session.
+        keep, mount = state_dir
+        self.assertEqual(mount, "/root/.claude")
+        self.refreshes += 1
+        (keep / ".credentials.json").write_text(login(f"refreshed-{self.refreshes}"))
         if name == "factory-health-check":
             transcript.write_text(RESULT.format(json.dumps("OK")))
         else:
@@ -147,7 +164,7 @@ class TestRun(Base):
         return agents.Outcome(s, "worked", ctx.run_dir / f"{label}.jsonl")
 
     def test_full_run(self):
-        self.sandboxed = []
+        self.sandboxed, self.calls, self.refreshes = [], [], 0
         gh = mock.MagicMock()
         gh.whoami.return_value = "someone"
         gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
@@ -160,12 +177,21 @@ class TestRun(Base):
         # The gpu repo has no sandbox, so it is skipped; order is the queue's.
         self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
                                           ("middle-earth-service-example", "coder-2")])
-        gh.set_issue_body.assert_called_once()
+        # Prioritization opens and closes the session.
+        self.assertEqual(self.calls, ["factory-health-check", "factory-prioritizer-opening",
+                                      "factory-prioritizer-closing"])
+        self.assertEqual(gh.set_issue_body.call_count, 2)
         gh.comment.assert_called_once()
         self.assertIn("coding session(s)", post.call_args[0][1])
+        # Each refreshed login was saved back, the previous one kept aside.
+        secrets_dir = self.cfg.secrets_dir
+        saved = json.loads((secrets_dir / "claude-credentials.json").read_text())
+        self.assertEqual(saved["claudeAiOauth"]["accessToken"], "refreshed-3")
+        self.assertTrue((secrets_dir / ".claude-credentials.json.prev").exists())
+        self.assertEqual(os.stat(secrets_dir / "claude-credentials.json").st_mode & 0o777, 0o600)
 
     def test_missing_secret_aborts_and_notifies(self):
-        (self.cfg.secrets_dir / "claude-oauth-token").unlink()
+        (self.cfg.secrets_dir / "claude-credentials.json").unlink()
         with mock.patch("factory.cycle.GitHub"), \
              mock.patch("factory.notify.post") as post, \
              mock.patch("factory.containers.run_agent") as run_agent:
@@ -184,8 +210,38 @@ class TestRun(Base):
              mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
              mock.patch("factory.notify.post") as post:
             cycle.run(self.cfg)
-        self.assertIn("setup-token", post.call_args[0][1])
+            # The daytime check finds it again: reported once, not twice.
+            cycle.run(self.cfg, "login-check")
+        self.assertEqual(post.call_count, 1)
+        self.assertIn("ctl login", post.call_args[0][1])
+        self.assertIn("on hold", post.call_args[0][1])
         gh.set_issue_body.assert_not_called()
+
+        # Fixed: the next check says so, once.
+        def ok(cfg, *, transcript, **kw):
+            transcript.write_text(RESULT.format(json.dumps("OK")))
+            return 0
+        with mock.patch("factory.containers.run_agent", ok), \
+             mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post") as post:
+            cycle.run(self.cfg, "login-check")
+            cycle.run(self.cfg, "login-check")
+        self.assertEqual(post.call_count, 1)
+        self.assertIn("works again", post.call_args[0][1])
+
+    def test_unusable_refreshed_login_is_not_saved(self):
+        def broken(cfg, *, transcript, state_dir, **kw):
+            (state_dir[0] / ".credentials.json").write_text("{}")
+            transcript.write_text(RESULT.format(json.dumps("OK")))
+            return 0
+        before = (self.cfg.secrets_dir / "claude-credentials.json").read_text()
+        with mock.patch("factory.containers.run_agent", broken), \
+             mock.patch("factory.cycle.GitHub"), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post"):
+            cycle.run(self.cfg, "login-check")
+        self.assertEqual((self.cfg.secrets_dir / "claude-credentials.json").read_text(), before)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ directory, one plaintext file per secret:
 
     /root/middle-earth-gadget-secrets/      (mode 700, owned by root)
         github-token                        (each file mode 600)
-        claude-oauth-token
+        claude-credentials.json
         slack-webhook-url
 
 Plaintext on purpose: whoever has root on the host can read, check or
@@ -14,8 +14,9 @@ location with `FACTORY_SECRETS=/elsewhere deploy/factory.sh start`.
 
 ## How they reach agents
 
-1. `deploy/factory.sh` mounts the directory read-only into the controller
-   container at `/secrets`.
+1. `deploy/factory.sh` mounts the directory into the controller container
+   at `/secrets`. It's writable only so the controller can save the
+   refreshed Claude login (below); agents never see the directory itself.
 2. At the start of each run the controller reads the files into memory
    (`factory/secrets.py`). A replaced file is picked up by the next run;
    nothing needs restarting.
@@ -27,7 +28,9 @@ location with `FACTORY_SECRETS=/elsewhere deploy/factory.sh start`.
 
    They are removed when the session ends. They never go into an image, a
    VM disk, a cloud-init seed, a log or git.
-4. `agent-entry.py` reads them into the agent's environment variables.
+4. `agent-entry.py` puts them where the agent's tools look for them:
+   environment variables (`GH_TOKEN`), or files in the agent's home (the
+   Claude login).
 
 ## The secrets
 
@@ -49,23 +52,42 @@ settings → Fine-grained tokens → Generate.
 - Expiry: GitHub's maximum. Preflight notices when it stops working and
   posts to Slack.
 
-### `claude-oauth-token`
+### `claude-credentials.json`
 
-A long-lived Claude token for the factory's Claude account seat. On any
-machine where `claude` is installed:
+The factory's Claude login: the maintainer's Claude account (the DiRAC
+seat), logged in the ordinary way, which is how DiRAC's token budget is
+reached. It is what Claude Code keeps in `~/.claude/.credentials.json`: a
+short-lived access token and a refresh token.
+
+**Make it with the factory, not by copying one you already have:**
 
 ```bash
-claude setup-token      # opens a browser login; prints a token starting sk-ant-oat
+deploy/factory.sh ctl login          # or: ... ctl login --sso
 ```
 
-Write the token to the file (one line). It lasts about a year. The
-controller warns on Slack 30 days before (it counts from the file's
-modification time, so write a new file rather than editing in place when
-you renew). If the login is rejected, the run stops and Slack says to
-redo this.
+This runs `claude auth login` in an agent container: open the URL it
+prints, log in, paste the code back. It saves the login here, checks that
+it works, and posts to Slack. Nothing needs restarting.
 
-Instead, `anthropic-api-key` (an Anthropic API key, billed per token) also
-works; it's used only if `claude-oauth-token` is absent.
+Why its own login: each time Claude Code refreshes an access token it gets
+a new refresh token, and the old one stops working. Two places sharing one
+login would keep logging each other out. A separate login (a separate
+`claude auth login`) has its own refresh token, so the factory and your own
+Claude sessions don't interfere. The same rule is why only one agent
+runs at a time, and why the controller copies the file back here after
+every session: the next session must start from the newest refresh token.
+The previous version is kept as `.claude-credentials.json.prev`.
+
+When it stops working (logged out, revoked, or the refresh token expired):
+
+- the run in progress stops, and further runs are on hold;
+- Slack gets one message saying so and how to fix it (the command above),
+  then a reminder each day until it is fixed;
+- a daily login check (`[schedule] login_check_times`, 09:00) catches it
+  during the day, before the night's session;
+- two weeks before the refresh token's own expiry date, Slack gets a
+  warning;
+- once it works again, Slack says so.
 
 ### `slack-webhook-url`
 

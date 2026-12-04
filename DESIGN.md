@@ -38,13 +38,16 @@ in bounds. README.md covers running it.
  │  ┌─────────────────────────────────────────────────────────────────┐  │
  │  │ factoryctl scheduler ── at scheduled times ──► cycle.run()      │  │
  │  │                                                                 │  │
+ │  │  work session (nightly):                                        │  │
  │  │  1. preflight: secrets, GitHub token, AI login, disk            │  │
  │  │  2. prioritizer ──► agent container (podman inside podman)      │  │
  │  │       claude + gh, clones of all repos; writes queue.md         │  │
  │  │  3. for each queue entry (one at a time):                       │  │
  │  │       coder ──► sandbox VM (qemu-kvm, Rocky 10, throwaway disk) │  │
  │  │       claude + gh as root on a stand-in for the service's host  │  │
- │  │  4. summary ──► queue issue comment, Slack                      │  │
+ │  │  4. prioritizer again: re-rank after the night's work           │  │
+ │  │  5. summary ──► queue issue comment, Slack                      │  │
+ │  │  daily login check: preflight only; Slack if it needs fixing    │  │
  │  └─────────────────────────────────────────────────────────────────┘  │
  └───────────────────────────────────────────────────────────────────────┘
                  │ GitHub (issues, PRs, branches)    │ Slack (webhook)
@@ -73,27 +76,39 @@ Because the code is baked in, an agent can't change the running factory.
 Its PRs to this repo take effect only when the maintainer merges, pulls,
 rebuilds and restarts (README, "Changing the factory").
 
-### A run
+### Runs
 
-`factory/cycle.py`, started by the scheduler at each time in
-`[schedule] times` (or by hand with `factoryctl run-now`). A lock file
-keeps it to one run at a time, and inside a run everything is sequential,
-so only one agent is ever running.
+`factory/cycle.py`. The scheduler starts each kind of run at its own times
+(`[schedule]` in `config/factory.toml`); `factoryctl run-now` starts one by
+hand. A lock file keeps it to one run at a time, and inside a run
+everything is sequential, so only one agent is ever running.
+
+A **work session** (nightly):
 
 1. **Preflight.** Every secret the run needs is present; the GitHub token
-   works; the AI login works (a one-line session in an agent container);
-   there is enough free disk. If not, Slack gets a message saying what is
-   wrong and exactly how to fix it, and the run stops. A Claude token close
-   to expiry gets a warning a month ahead.
-2. **Prioritize.** The prioritization agent reads every repo's issues and
-   PRs, the maintainer's comments on the queue issue, and earlier run
-   summaries. It ranks and costs the work and writes `queue.md`. The
-   controller publishes that as the queue issue's body.
+   works; the Claude login works (a one-line session in an agent
+   container); there is enough free disk. If not, Slack gets a message
+   saying what is wrong and exactly how to fix it, and the run stops.
+2. **Prioritize (opening).** The prioritization agent reads every repo's
+   issues and PRs, the maintainer's comments on the queue issue, and
+   earlier run summaries. It ranks and costs the work and writes
+   `queue.md`. The controller publishes that as the queue issue's body.
 3. **Code.** For each entry, in order: a fresh sandbox VM for that repo,
    one coding agent told to work on **that entry only**. Stop after
-   `max_coding_sessions`, when time runs short, or when a session reports
-   `blocked` (an environment problem that would hit the next one too).
-4. **Summarize.** One line per session, posted to the queue issue and Slack.
+   `max_coding_sessions`, when time runs short (time is kept back for
+   step 4), or when a session reports `blocked` (an environment problem
+   that would hit the next one too).
+4. **Prioritize (closing).** The prioritizer runs again, told what each
+   coding session did, and re-ranks. This is the queue the maintainer reads
+   during the day, so it's also when the prioritizer raises priority calls
+   the night's work made necessary. The maintainer's comments then shape
+   the next session's opening pass.
+5. **Summarize.** One line per session, posted to the queue issue and Slack.
+
+Two other kinds of run: **prioritize** (the prioritizer alone; none
+scheduled yet) and the daily **login check** (the preflight alone, posting
+to Slack only if something needs fixing, so a dead login turns up in the
+morning rather than at 1 AM).
 
 Every agent ends with a `FACTORY_RESULT: worked | nothing-to-do |
 needs-input | blocked` line, which the controller reads.
@@ -122,11 +137,15 @@ container or VM; it knows nothing about Claude. To move to another runtime
 (a local model, another vendor): write a new `Provider`, install its tool in
 `images/agent/install-agent-tools.sh`, and set `[agent_runtime] provider`.
 
-Login uses a long-lived token from `claude setup-token`, not the
-`~/.claude/.credentials.json` login. That file's refresh token rotates each
-time it is used, so copies of it in several containers and VMs would
-invalidate each other. A setup-token token doesn't rotate, so every agent
-can use a copy, and it lasts about a year (SECRETS.md).
+Login is a copied Claude login (the maintainer's DiRAC seat), since that
+is the only way DiRAC's token budget can be used. The factory has a login
+of its own, made with `factoryctl login`, kept as a secret file and copied
+into each agent's home. Each refresh replaces the refresh token and
+invalidates the old one. So the controller copies the login back to the
+secrets directory after every session, and the next session starts from
+the newest. Running one agent at a time is what makes this safe. When the
+login dies anyway, runs go on hold and Slack says how to log in again
+(SECRETS.md has the details).
 
 The same install script puts the same pinned Claude Code version into both
 the agent container image and the sandbox base image. Changing the version
@@ -201,7 +220,7 @@ so in their PRs. GPU, DTN, LSDB and Postgres are left for later (BACKLOG.md).
 | Bounded cost | Per-session time limits and max turns; per-run time and session limits; schedule | |
 | Bounded disk | Preflight refuses to start under 15 GB free; one shared base image; VM writes deleted on exit; logs pruned after 60 days | |
 | Least-privilege secrets | Each agent type lists the secrets it gets; only those reach its tmpfs | |
-| Secrets stay in memory | Read at run start; staged on tmpfs (`/dev/shm` in the controller, `/run` in VMs); removed after each session | |
+| Secrets stay in memory | Read at run start; staged on tmpfs (`/dev/shm` in the controller, `/run` in VMs); removed after each session. The one exception: a refreshed Claude login is written back to the secrets directory | |
 | Factory changes are reviewed | The running factory is a built image of the repo; agents can only open PRs | `prompts/prioritizer.md` |
 
 What the maintainer must set up for these to hold: a ruleset on every

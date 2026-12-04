@@ -18,12 +18,23 @@ secrets_dir = "/secrets"
 state_dir = "/state"
 
 [schedule]
-# Local times of day (24-hour HH:MM) at which a factory run starts.
-times = ["01:00"]
+# Local times of day (24-hour HH:MM) at which each kind of run starts.
+#
+# A work session: prioritize, coding sessions down the queue, then
+# prioritize again, so the queue you see during the day reflects the night's
+# work. Overnight, because it shares the maintainer's Claude usage (see
+# BACKLOG.md, "Running during the day").
+session_times = ["01:00"]
+# The prioritization agent alone, e.g. to pick up comments you made on the
+# queue during the day. None for now.
+prioritize_times = []
+# Check the logins and the disk, and post to Slack only if something needs
+# fixing: early enough in the day to fix it before the night's session.
+login_check_times = ["09:00"]
 # Only start a run up to this many minutes after its scheduled time. If the
 # container was stopped through that window, the run is skipped, not made up.
 start_window_minutes = 60
-# Wall-clock limit for one whole run (prioritization plus all coding sessions).
+# Wall-clock limit for one whole run (both prioritizations and all coding sessions).
 run_limit_minutes = 300
 # Don't start another coding session with less than this much time left.
 min_minutes_for_session = 60

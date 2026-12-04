@@ -10,8 +10,8 @@ end, in the same form.
 Nothing that needs podman, qemu or the network has been run yet (README,
 "First bring-up"). Expect fixes in: podman-in-podman settings, the base
 image build (package names, cloud-init clean, power-off), `.claude.json`
-first-run flags, and whether `claude setup-token` works for the enterprise
-seat.
+first-run flags, and `factoryctl login` (`claude auth login` in a
+container; whether the DiRAC seat needs `--sso`).
 
 ## Ruleset check in preflight
 
@@ -23,14 +23,31 @@ are readable with Metadata: read) and refuse to work on a repo without one.
 
 Port the gadget-monitor nightly agent's `usage.py`: snapshot plan usage
 before and after each session, and only start another session if the
-5-hour window and the week have room. Unknown: whether the usage endpoint
-accepts a `setup-token` token.
+5-hour window and the week have room. The factory's copied login is the
+same kind usage.py used, so its access token should work for the usage
+endpoint. Related: "Running during the day".
 
-## Two-way Slack
+## Two-way Slack: talk to the prioritizer
 
-The prioritizer can ping the maintainer but answers have to go on GitHub.
-A Slack app (bot token, Socket Mode) could take replies in a thread and
-post them to the queue issue, where the prioritizer reads them.
+The prioritizer can ping the maintainer but answers have to go on GitHub,
+and it only runs on schedule. Add a Slack daemon (a Slack app with a bot
+token, Socket Mode, running in the controller container) through which
+the maintainer can talk to the prioritizer and start a prioritizer session
+whenever they like: answer its questions in a thread, ask it to re-rank,
+ask why something is where it is. Replies also go to the queue issue (or
+board), so GitHub stays the record. It must take the run lock like any
+other run, and its sessions count toward the token budget.
+
+## Running during the day, alongside the maintainer
+
+Work sessions run overnight only, because the factory spends the
+maintainer's own Claude usage, and daytime runs would compete with the
+maintainer's interactive work. Running during the day as well (more
+throughput, and quicker turnaround on review feedback) needs a usage
+budget first (see "Plan-usage budget"): run only when the 5-hour window and
+the week have room to spare, and back off when the maintainer is using
+Claude. Also decide how sessions and daytime prioritizer runs interleave
+(`[schedule]` already has separate lists per kind of run).
 
 ## A GitHub identity for the factory (long term)
 
@@ -101,12 +118,15 @@ Coding agents run Claude Code natively in the VM (same install script as
 the agent image). Running the agent image itself inside the VM, sharing
 the VM's namespaces, would make the two environments identical.
 
-## Login from `.credentials.json`
+## Other Claude login methods
 
-If `setup-token` isn't available for the seat, support the regular login:
-copy `~/.claude/.credentials.json` in, and write the refreshed file back to
-the secrets directory after each session (needs a writable secrets mount
-and care, since the refresh token rotates).
+The factory uses a copied Claude login (the maintainer's DiRAC seat),
+written back after each session because refreshing it invalidates the old
+one. That's the only way DiRAC supports for reaching its token budget
+today. If that changes, a long-lived token (`claude setup-token`,
+`CLAUDE_CODE_OAUTH_TOKEN`) or an API key would remove the write-back and
+the one-at-a-time constraint on logins. Each is a small addition to
+`factory/providers/claude_code.py`.
 
 ## Stuck sessions
 

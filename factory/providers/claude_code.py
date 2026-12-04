@@ -1,12 +1,18 @@
 """Claude Code as the agent runtime.
 
-Login: a long-lived token made with `claude setup-token` on any machine
-logged in to the Claude account, stored in the secrets directory as
-claude-oauth-token, and given to Claude Code as CLAUDE_CODE_OAUTH_TOKEN.
-Unlike the login in ~/.claude/.credentials.json it is not refreshed (and so
-not rotated) as it's used, so any number of copies keep working until it
-expires, about a year after it was made. An Anthropic API key
-(anthropic-api-key) works instead, billed per token.
+Login: the factory has its own Claude login (made with `factoryctl login`,
+which runs `claude auth login` in an agent container), stored as the
+secrets file claude-credentials.json: a copy of what Claude Code keeps in
+~/.claude/.credentials.json. It's copied into each agent's home for its
+session.
+
+That login holds a short-lived access token and a refresh token. When the
+access token expires, Claude Code uses the refresh token to get a new pair,
+and the old refresh token stops working. So after every session the
+controller copies the file back to the secrets directory, and the next
+session starts from the newest login. This only works because agents run
+one at a time. It's also why the factory needs a login of its own: had it
+copied the maintainer's, each would keep logging the other out.
 
 Sessions run headless: `claude -p` with the prompt on stdin, writing
 stream-json events (one JSON object per line) to stdout, which the controller
@@ -17,45 +23,71 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 from ..secrets import Secrets
 from .base import Provider, SessionResult
 
-# Warn this many days before a setup-token token (valid ~365 days) runs out.
-TOKEN_LIFETIME_DAYS = 365
-TOKEN_WARN_DAYS = 30
+CREDENTIALS_SECRET = "claude-credentials.json"
+# Warn this many days before the refresh token itself expires (then nothing
+# but a new login helps).
+REFRESH_WARN_DAYS = 14
 
 AUTH_ERROR = re.compile(
     r"invalid api key|please run /login|oauth token has expired|authentication_error"
-    r"|401 unauthorized|not logged in|token.*(revoked|expired)",
+    r"|401 unauthorized|not logged in|token.*(revoked|expired)|invalid_grant",
     re.IGNORECASE,
 )
 
 
+def _oauth(text: str) -> dict:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+    return oauth if isinstance(oauth, dict) else {}
+
+
 class ClaudeCode(Provider):
     name = "claude-code"
+    state_dir = ".claude"
 
     def __init__(self, version: str):
         self.version = version
 
-    def credential_secrets(self, secrets: Secrets) -> dict[str, str]:
-        if secrets.has("claude-oauth-token"):
-            return {"CLAUDE_CODE_OAUTH_TOKEN": "claude-oauth-token"}
-        return {"ANTHROPIC_API_KEY": "anthropic-api-key"}
+    # ── login ────────────────────────────────────────────────────────────────
+
+    def credential_files(self) -> dict[str, str]:
+        return {".claude/.credentials.json": CREDENTIALS_SECRET}
+
+    def valid_credentials(self, name: str, text: str) -> bool:
+        oauth = _oauth(text)
+        return bool(oauth.get("accessToken") and oauth.get("refreshToken"))
 
     def credential_problems(self, secrets: Secrets) -> list[str]:
-        if secrets.has("claude-oauth-token"):
-            left = TOKEN_LIFETIME_DAYS - secrets.age_days("claude-oauth-token")
-            if left < TOKEN_WARN_DAYS:
-                return [f"the Claude token is {TOKEN_LIFETIME_DAYS - left:.0f} days old "
-                        f"and expires in about {max(left, 0):.0f} days"]
+        if not secrets.has(CREDENTIALS_SECRET):
+            return []   # the presence check reports this
+        oauth = _oauth(secrets.get(CREDENTIALS_SECRET))
+        if not oauth:
+            return [f"{CREDENTIALS_SECRET} isn't a Claude login file"]
+        expires_ms = oauth.get("refreshTokenExpiresAt")
+        if expires_ms:
+            days = (expires_ms / 1000 - time.time()) / 86400
+            if days < REFRESH_WARN_DAYS:
+                return [f"the factory's Claude login expires in {max(days, 0):.0f} days"]
         return []
 
     def refresh_instructions(self) -> str:
-        return ("on a machine logged in to the Claude account, run `claude setup-token` and "
-                "write the token it prints to `claude-oauth-token` in the secrets directory "
-                "(see SECRETS.md). The next run picks it up; nothing needs restarting.")
+        return ("on the host, run `deploy/factory.sh ctl login` (add `--sso` for a "
+                "single-sign-on login) and finish the login in a browser. It saves the "
+                "new login to the secrets directory; nothing needs restarting.")
+
+    def login_argv(self, sso: bool) -> list[str]:
+        return ["claude", "auth", "login"] + (["--sso"] if sso else ["--claudeai"])
+
+    # ── sessions ─────────────────────────────────────────────────────────────
 
     def _settings(self, deny_rules: list[str], guarded: bool) -> dict:
         settings = {
@@ -89,6 +121,7 @@ class ClaudeCode(Provider):
                 ".claude.json": {"hasCompletedOnboarding": True,
                                  "bypassPermissionsModeAccepted": True},
             },
+            "home_secret_files": self.credential_files(),
             "guard": guard_rules,
         }
 
@@ -108,9 +141,6 @@ class ClaudeCode(Provider):
                           "--output-format", "stream-json", "--verbose"],
                     workdir="/tmp", stdin_file=prompt_file)
         return spec
-
-    def install_script_env(self) -> dict[str, str]:
-        return {"CLAUDE_CODE_VERSION": self.version}
 
     def read_result(self, transcript: Path) -> SessionResult:
         result = None
