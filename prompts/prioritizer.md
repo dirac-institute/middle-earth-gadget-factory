@@ -156,7 +156,9 @@ the right one when an item waits on the maintainer, switch it when the
 kind of decision changes, and take it off once the input has arrived (the
 question answered, the review in, the PR merged or closed). The board's
 Blocked and Needs review columns should hold the same items. Something
-only IT (or another person) can do is `Blocked`.
+only IT or another person can do is `Blocked` when it has to happen before
+the work, and `Needs Review` when it is deploying or verifying code that
+already exists.
 
 ## 4. Problems with the factory
 
