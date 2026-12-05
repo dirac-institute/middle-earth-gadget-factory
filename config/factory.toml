@@ -41,7 +41,8 @@ min_minutes_for_session = 60
 # At most this many coding sessions per run. Only one agent ever runs at a time.
 # Sessions take 3-30 minutes, and a work session should use a good share of
 # the plan's 5-hour usage window, which has reset by the night's session.
-# (Usage isn't measured yet: factory issues #4 and #34.)
+# The plan-usage gate ([usage] below) also stops the run when the plan is
+# nearly used up.
 max_coding_sessions = 6
 # Every this many minutes, add any new open issues and PRs to the kanban board
 # ([github] project), in Triage. No agent and no Claude usage: a few GitHub
@@ -67,6 +68,29 @@ git_email = "gadget-factory@users.noreply.github.com"
 [slack]
 # Post a summary of each run (failures are always posted).
 post_run_summary = true
+
+[usage]
+# The Claude plan's usage limits, which the factory shares with the
+# maintainer's own use: a rolling 5-hour window and a week. Before every
+# agent session the controller reads how much of each is used (the numbers
+# /usage shows in Claude Code) and starts the session only if this holds
+# for both:
+#
+#   used now + the most a recent session of that kind used + buffer <= 100%
+#
+# Each session's usage is recorded in plan-usage.jsonl in the state
+# directory, and each run's summary in Slack says what the run used.
+# See factory/usage.py.
+#
+# true: hold sessions back when there's no room, or no reading at all (the
+# usage endpoint isn't a documented API; Slack says when it fails).
+# false: run anyway, but still record and report the usage.
+gate = true
+# Percentage points of the 5-hour window to leave unused.
+five_hour_buffer = 15
+# Percentage points of the week to leave unused. Larger, because running out
+# of the week locks the maintainer out of Claude for days.
+week_buffer = 30
 
 [agent_runtime]
 # Which AI runtime runs the agents. "claude-code" is the only one so far; see

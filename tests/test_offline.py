@@ -27,6 +27,12 @@ def login(access):
                                          "expiresAt": 0, "refreshTokenExpiresAt": 4102444800000}})
 
 
+def plan_reading(five, week, five_reset="2026-12-05T06:00:00.123+00:00",
+                 week_reset="2026-12-10T00:00:00+00:00"):
+    return {"five_hour": float(five), "seven_day": float(week),
+            "five_hour_resets_at": five_reset, "seven_day_resets_at": week_reset}
+
+
 def protected_github(unprotected=(), bypass="never"):
     """A fake GitHub client where every repo's main has the ruleset, except `unprotected`."""
     gh = mock.MagicMock()
@@ -51,6 +57,18 @@ class Base(unittest.TestCase):
             self.cfg = config.load()
         self.cfg.queue_issue = "o/factory#1"
         self.cfg.project = 0        # the board tests turn it on
+        # The plan's usage, as the (faked) usage endpoint reports it: plenty
+        # of room unless a test changes it.
+        self.plan = plan_reading(10, 20)
+        usage = mock.patch("factory.providers.claude_code.ClaudeCode.plan_usage",
+                           side_effect=lambda secrets: self.plan_now())
+        usage.start()
+        self.addCleanup(usage.stop)
+
+    def plan_now(self):
+        if isinstance(self.plan, Exception):
+            raise self.plan
+        return dict(self.plan)
 
     def tearDown(self):
         self.tmp.cleanup()
