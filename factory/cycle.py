@@ -400,7 +400,7 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
                 outcome = agents.run_in_container(
                     ctx, coder, label=f"coder-{n}", prompt=prompt, workdir=f"/work/{repo.name}",
                     clone=[{"repo": repo.github, "dest": f"/work/{repo.name}"}])
-            else:       # "vm" or "generic": both are sandbox VMs
+            else:       # "vm", "reference" or "generic": all sandbox VMs
                 outcome = agents.run_in_sandbox(ctx, coder, label=f"coder-{n}",
                                                 prompt=prompt, repo=repo)
         except SandboxError as e:

@@ -8,8 +8,9 @@ given, and where it runs:
     "repo"       wherever the repo it works on says (`workspace` in
                  config/factory.toml): a fresh sandbox VM standing in for a
                  service's production host ("vm"), the same VM with a
-                 made-up identity ("generic"), or the agent container for a
-                 repo with no host (the factory's own).
+                 made-up identity ("generic", or "reference" for a repo with
+                 no production host), or the agent container for a repo
+                 with no host (the factory's own).
 
 To add an agent type, add it to AGENT_TYPES, write its prompt, give it a
 [agents.<name>] section in config/factory.toml, and call it from cycle.py.
@@ -182,7 +183,8 @@ def sandbox_user_data(cfg: Config, repo: Repo) -> str:
 
 def open_sandbox(cfg: Config, repo: Repo, name: str, keep_console: Path | None = None) -> SandboxVM:
     """A (not yet started) sandbox VM for repo: a stand-in for its production
-    host, or for a generic repo, a VM with the made-up identity from config."""
+    host, or for a generic or reference repo, a VM with the made-up identity
+    from config."""
     return SandboxVM(
         name=name, disk=base_image.ensure(cfg),
         session_dir=Path(tempfile.mkdtemp(prefix=f"{name}-", dir="/dev/shm")),
