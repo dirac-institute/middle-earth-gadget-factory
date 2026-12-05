@@ -160,10 +160,13 @@ class TestPieces(Base):
             self.assertNotIn("<VirtualHost", files["/etc/httpd/conf.d/ssl.conf"])
             self.assertIn("setenforce 0", str(data["runcmd"]))
 
-    def test_queue_parse(self):
-        q = workqueue.parse("intro\n2. a/b#3 — cost M — later\n1. a/c#9 — cost S — first\n- a/d#1 not queued\n")
-        self.assertEqual([e.ref for e in q], ["a/c#9", "a/b#3"])
-        self.assertEqual(q[0].note, "cost S — first")
+    def test_queue_from_board(self):
+        cards = [card(1, "Triage"), card(2, "Ready"), card(3, "Ready", state="CLOSED"),
+                 card(4, "Ready", repo="a/b")]
+        q = workqueue.from_board(cards, {"o/r#2": "first"})
+        self.assertEqual([e.ref for e in q], ["o/r#2", "a/b#4"])
+        self.assertEqual((q[0].repo, q[0].number, q[0].note), ("o/r", 2, "first"))
+        self.assertEqual(q[1].note, "")
 
     def test_schedule(self):
         self.cfg.schedule_times = {"session": ["01:00", "23:30"], "login-check": ["09:00"]}
@@ -259,17 +262,18 @@ class TestRun(Base):
         else:
             self.assertIn("bypassPermissions", spec["argv"])
             self.assertIn("Bash(gh pr merge:*)", spec["home_files"][".claude/settings.json"]["permissions"]["deny"])
-            (run_dir / "out" / "queue.md").write_text(
-                "1. dirac-institute/middle-earth-ztf#12 — cost S — first\n"
-                "2. dirac-institute/middle-earth-gpu#3 — cost S — no sandbox, must be skipped\n"
-                "3. dirac-institute/middle-earth-service-example#5 — cost M — second\n"
-                "4. dirac-institute/middle-earth-gadget-factory#9 — cost S — third, in a container\n"
-                "5. dirac-institute/middle-earth-postgres#10 — cost S — fourth, generic VM\n")
+            self.prompts.append((run_dir / "prompt.md").read_text())
+            # The opening pass ranks QUEUE; the closing one leaves the board be.
+            if not (run_dir / "out" / "board.json").exists():
+                (run_dir / "out" / "board.json").write_text(json.dumps({"items": [
+                    {"ref": ref, "status": "Ready", "size": "S", "note": note}
+                    for ref, note in QUEUE if name.endswith("-opening")]}))
             transcript.write_text(RESULT.format(json.dumps("queued\nFACTORY_RESULT: worked")))
         return 0
 
     def fake_sandbox(self, ctx, agent, *, label, prompt, repo, extra_env=None):
         self.sandboxed.append((repo.name, label))
+        self.prompts.append(prompt)
         self.assertIn("Work only on this item", prompt)
         if repo.workspace == "generic":
             self.assertIn("Where you are: a generic sandbox VM", prompt)
@@ -279,37 +283,195 @@ class TestRun(Base):
         s = SessionResult(True, "done\nFACTORY_RESULT: worked", False)
         return agents.Outcome(s, "worked", ctx.run_dir / f"{label}.jsonl")
 
-    def test_full_run(self):
-        self.sandboxed, self.calls, self.refreshes = [], [], 0
+    def setUp(self):
+        super().setUp()
+        self.sandboxed, self.calls, self.prompts, self.refreshes = [], [], [], 0
+
+    def board(self):
+        """The board for a run: QUEUE's items, in Triage, and their repos' open items."""
+        self.cfg.project = 7
+        project = FakeProject([board.Card("c" + ref, ref, "OPEN", "Triage", "") for ref, _ in QUEUE],
+                              {r.github: [] for r in self.cfg.repos})
+        return project
+
+    def github(self):
         gh = protected_github()
-        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
-        gh.open_pulls.return_value = []
-        self.cfg.max_coding_sessions = 4
-        with mock.patch("factory.containers.run_agent", self.fake_container), \
-             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
+        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u",
+                                               "labels": []}
+        # ztf#12 gets a PR from its session (labelled Needs Review); service-example#5
+        # gets one too, labelled Blocked: a major decision is waiting.
+        prs = {"dirac-institute/middle-earth-ztf": [
+                   {"body": "Part of #12", "labels": [{"name": "Needs Review"}]},
+                   {"body": "Closes #1234 and other/repo#12", "labels": [{"name": "Blocked"}]}],
+               "dirac-institute/middle-earth-service-example": [
+                   {"body": "Closes dirac-institute/middle-earth-service-example#5",
+                    "labels": [{"name": "Blocked"}]}]}
+        gh.open_pulls.side_effect = lambda repo: prs.get(repo, [])
+        return gh
+
+    def run_session(self, gh, project, **kw):
+        with mock.patch("factory.containers.run_agent", kw.get("container", self.fake_container)), \
+             mock.patch("factory.agents.run_in_sandbox", kw.get("sandbox", self.fake_sandbox)), \
              mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.open_project", return_value=project), \
              mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
              mock.patch("factory.notify.post") as post:
-            self.assertTrue(cycle.run(self.cfg))
+            self.assertTrue(cycle.run(self.cfg, **kw.get("run", {})))
+        return post
+
+    def test_full_run(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 4
+        post = self.run_session(gh, project)
         # The gpu repo has no workspace, so it is skipped; postgres has a
-        # generic VM, so it isn't. Order is the queue's.
+        # generic VM, so it isn't. Order is Ready's.
         self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
                                           ("middle-earth-service-example", "coder-2"),
                                           ("middle-earth-postgres", "coder-4")])
+        # The prioritizer's note reaches the coder.
+        self.assertIn("chose it for this session: first", self.prompts[1])
         # Prioritization opens and closes the session; the factory item is
         # coded in a container, then its PRs are checked against the policy.
         self.assertEqual(self.calls, ["factory-health-check", "factory-prioritizer-opening",
                                       "factory-coder-3", "factory-prioritizer-closing"])
-        gh.open_pulls.assert_called_once_with("dirac-institute/middle-earth-gadget-factory")
-        self.assertEqual(gh.set_issue_body.call_count, 2)
-        gh.comment.assert_called_once()
-        self.assertIn("coding session(s)", post.call_args[0][1])
+        # Each card went to the column its result and labels call for: a PR
+        # labelled Needs Review, one labelled Blocked, and no PR (back to Ready).
+        self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Needs review")
+        self.assertEqual(project.card("dirac-institute/middle-earth-service-example#5").status,
+                         "Blocked")
+        self.assertEqual(project.column("Ready"), ["dirac-institute/middle-earth-gpu#3",
+                                                   "dirac-institute/middle-earth-gadget-factory#9",
+                                                   "dirac-institute/middle-earth-postgres#10"])
+        moves = [c for c in project.calls if c[0] == "set" and c[3] == "In progress"]
+        self.assertEqual(len(moves), 4)
+        # The closing pass is told where they went, and doesn't take the
+        # controller's moves for the maintainer's.
+        closing = self.prompts[-1]
+        self.assertIn("- dirac-institute/middle-earth-ztf#12: worked, moved to Needs review", closing)
+        self.assertIn("still holds to:\n\n(none)\n", closing)
+        self.assertIn("dirac-institute/middle-earth-ztf#12 (size S): first", closing)
+        # One comment per item worked; the queue issue is gone.
+        self.assertEqual(gh.comment.call_count, 4)
+        self.assertIn("Factory controller", gh.comment.call_args_list[0][0][2])
+        self.assertIn("moved to Needs review", gh.comment.call_args_list[0][0][2])
+        gh.set_issue_body.assert_not_called()
+        self.assertIn("4 coding session(s)", post.call_args[0][1])
         # Each refreshed login was saved back, the previous one kept aside.
         secrets_dir = self.cfg.secrets_dir
         saved = json.loads((secrets_dir / "claude-credentials.json").read_text())
         self.assertEqual(saved["claudeAiOauth"]["accessToken"], "refreshed-4")
         self.assertTrue((secrets_dir / ".claude-credentials.json.prev").exists())
         self.assertEqual(os.stat(secrets_dir / "claude-credentials.json").st_mode & 0o777, 0o600)
+
+    def test_card_dragged_to_the_top_is_worked_next(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 2
+        real = self.fake_sandbox
+
+        def sandbox(ctx, agent, **kw):
+            if not self.sandboxed:      # during the first session, the maintainer drags
+                project.drag("dirac-institute/middle-earth-postgres#10", top=True)
+            return real(ctx, agent, **kw)
+
+        self.run_session(gh, project, sandbox=sandbox)
+        self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
+                                          ("middle-earth-postgres", "coder-2")])
+        # The closing pass sees the drag as the maintainer's.
+        self.assertIn("dirac-institute/middle-earth-postgres#10: placed at the top of Ready",
+                      self.prompts[-1])
+
+    def test_session_results_move_cards(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 4
+        results = iter(["needs-input", "nothing-to-do", "blocked"])
+
+        def sandbox(ctx, agent, *, label, **kw):
+            self.sandboxed.append(label)
+            result = next(results)
+            return agents.Outcome(SessionResult(True, "FACTORY_RESULT: " + result, False),
+                                  result, ctx.run_dir / f"{label}.jsonl")
+
+        gh.open_pulls.side_effect = lambda repo: []
+        post = self.run_session(gh, project, sandbox=sandbox)
+        # needs-input with no label: Blocked. nothing-to-do: Triage, to be judged
+        # again. blocked (the environment): back to Ready, and the run stops.
+        self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Blocked")
+        self.assertEqual(project.card("dirac-institute/middle-earth-service-example#5").status,
+                         "Triage")
+        self.assertEqual(project.card("dirac-institute/middle-earth-postgres#10").status, "Ready")
+        # worked, but no PR (the factory item, in a container): more to do, so Ready.
+        self.assertEqual(project.card("dirac-institute/middle-earth-gadget-factory#9").status,
+                         "Ready")
+        self.assertEqual(len(self.sandboxed), 3)
+        self.assertIn("ended **blocked**. Its card was moved to Ready",
+                      gh.comment.call_args_list[-1][0][2])
+        self.assertIn("4 coding session(s)", post.call_args[0][1])
+
+    def test_card_moved_during_a_session_is_left_alone(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 1
+        real = self.fake_sandbox
+
+        def sandbox(ctx, agent, **kw):
+            project.drag("dirac-institute/middle-earth-ztf#12", "Backlog")
+            return real(ctx, agent, **kw)
+
+        self.run_session(gh, project, sandbox=sandbox)
+        self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Backlog")
+        self.assertIn("left in Backlog", gh.comment.call_args[0][2])
+
+    def test_board_rules_hold_in_a_run(self):
+        gh, project = self.github(), self.board()
+        project.items["dirac-institute/middle-earth-ztf"] = [
+            ("z13", "dirac-institute/middle-earth-ztf#13")]
+        project.cards.append(board.Card("f7", "dirac-institute/middle-earth-gadget-factory#7",
+                                        "OPEN", "Backlog", ""))
+        self.cfg.max_coding_sessions = 1
+
+        def container(cfg, *, name, run_dir, **kw):
+            if name.endswith("-opening"):
+                (run_dir / "out" / "board.json").write_text(json.dumps({"items": [
+                    {"ref": "dirac-institute/middle-earth-ztf#13", "status": "Blocked"},
+                    {"ref": "dirac-institute/middle-earth-gadget-factory#7", "status": "Ready"},
+                    {"ref": "dirac-institute/middle-earth-ztf#12", "status": "In progress"},
+                    {"ref": "dirac-institute/middle-earth-postgres#10", "status": "Ready"}]}))
+            return self.fake_container(cfg, name=name, run_dir=run_dir, **kw)
+
+        self.run_session(gh, project, container=container)
+        # The sync added #13 before the first pass, and the prompt showed it.
+        self.assertIn("- dirac-institute/middle-earth-ztf#13", self.prompts[0])
+        self.assertIn("/run/factory/out/board.json", self.prompts[0])
+        self.assertEqual(project.column("Blocked"), ["dirac-institute/middle-earth-ztf#13"])
+        # Backlog is the maintainer's; In progress the controller's.
+        self.assertEqual(project.column("Backlog"), ["dirac-institute/middle-earth-gadget-factory#7"])
+        self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Triage")
+        self.assertEqual(self.sandboxed, [("middle-earth-postgres", "coder-1")])
+        self.assertTrue((self.cfg.state() / board.SNAPSHOT).exists())
+
+    def test_unreadable_board_stops_a_session_but_not_an_item_run(self):
+        gh = self.github()
+        self.cfg.project = 7
+        with mock.patch("factory.containers.run_agent", self.fake_container), \
+             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
+             mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.open_project", side_effect=board.BoardError("no project")), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post") as post:
+            self.assertTrue(cycle.run(self.cfg))
+            self.assertEqual(self.calls, ["factory-health-check"])
+            # The board holds the queue, so nothing is coded; one named item still is.
+            self.assertTrue(cycle.run(self.cfg, item="dirac-institute/middle-earth-ztf#12"))
+        self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1")])
+        needs = [c[0][1] for c in post.call_args_list if "needs you" in c[0][1]]
+        self.assertEqual(len(needs), 1)               # reported once, not per run
+        self.assertIn("Projects: Read and write", needs[0])
+        self.assertIn("ended **worked**.", gh.comment.call_args[0][2])
+
+    def test_item_run_moves_its_card(self):
+        gh, project = self.github(), self.board()
+        self.run_session(gh, project, run={"item": "dirac-institute/middle-earth-ztf#12"})
+        self.assertEqual(self.calls, ["factory-health-check"])      # no prioritizer
+        self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Needs review")
 
     def test_missing_secret_aborts_and_notifies(self):
         (self.cfg.secrets_dir / "claude-credentials.json").unlink()
@@ -490,6 +652,14 @@ class TestPolicyCheck(Base):
         post.assert_not_called()
 
 
+# The prioritizer's ranking in the run tests: (ref, note), best first.
+QUEUE = [("dirac-institute/middle-earth-ztf#12", "first"),
+         ("dirac-institute/middle-earth-gpu#3", "no workspace, must be skipped"),
+         ("dirac-institute/middle-earth-service-example#5", "second"),
+         ("dirac-institute/middle-earth-gadget-factory#9", "third, in a container"),
+         ("dirac-institute/middle-earth-postgres#10", "fourth, generic VM")]
+
+
 class FakeProject:
     """An in-memory kanban board with board.Project's methods.
 
@@ -663,14 +833,54 @@ class TestBoard(Base):
         self.pass_(project, [ranking[n] for n in (1, 2, 0, 3)])
         self.assertEqual(project.column("Ready"), ["o/r#2", "o/r#3", "o/r#1", "o/r#4"])
 
-    def test_new_cards_and_in_progress_moves_are_not_overrides(self):
+    def test_new_cards_are_not_overrides(self):
         project = FakeProject([card(1, "Ready")], {"o/r": [("c1", "o/r#1"), ("c2", "o/r#2")]})
         self.pass_(project, [])
         board.sync(project, ["o/r"])                      # #2 arrives in Triage
-        project.drag("o/r#1", "In progress")               # a PR was linked to #1
         overrides, _ = self.pass_(project, [{"ref": "o/r#1", "status": "Needs review"}])
         self.assertEqual(overrides, [])
         self.assertEqual(project.card("o/r#1").status, "Needs review")
+
+    def test_in_progress_is_the_controllers(self):
+        project = FakeProject([card(1, "Ready"), card(2, "Ready"), card(3, "Triage")])
+        self.pass_(project, [])
+        # The prioritizer can't put a card in In progress.
+        _, p = self.pass_(project, [{"ref": "o/r#3", "status": "In progress"}])
+        self.assertEqual(project.card("o/r#3").status, "Triage")
+        self.assertEqual(len(p.skipped), 1)
+        # The controller's own moves, recorded, aren't overrides...
+        project.set("i1", board.STATUS, "In progress")
+        board.record_move(self.state, project.card("o/r#1"), "In progress")
+        project.set("i1", board.STATUS, "Ready")
+        board.record_move(self.state, project.card("o/r#1"), "Ready")
+        project.set("i2", board.STATUS, "In progress")
+        board.record_move(self.state, project.card("o/r#2"), "In progress")
+        # ...but the maintainer's are, In progress included.
+        project.drag("o/r#3", "In progress")
+        overrides, _ = self.pass_(project, [{"ref": "o/r#2", "status": "Ready"},
+                                            {"ref": "o/r#3", "status": "Ready"}])
+        self.assertEqual([(o.ref, o.status) for o in overrides], [("o/r#3", "In progress")])
+        self.assertEqual(project.column("Ready"), ["o/r#2", "o/r#1"])
+        self.assertEqual(project.card("o/r#3").status, "In progress")
+
+    def test_result_column(self):
+        rc = board.result_column
+        self.assertEqual(rc("worked", set(), True), "Needs review")
+        self.assertEqual(rc("worked", {"blocked"}, True), "Blocked")
+        self.assertEqual(rc("worked", set(), False), "Ready")
+        self.assertEqual(rc("worked", {"needs review"}, False), "Needs review")
+        self.assertEqual(rc("needs-input", {"needs review"}, False), "Needs review")
+        self.assertEqual(rc("needs-input", set(), True), "Blocked")
+        self.assertEqual(rc("nothing-to-do", set(), False), "Triage")
+        self.assertEqual(rc("nothing-to-do", {"blocked"}, False), "Blocked")
+        for failed in ("blocked", "timeout", "no-result", "sandbox-failed"):
+            self.assertEqual(rc(failed, {"blocked"}, True), "Ready")
+
+    def test_notes(self):
+        board.save_notes(self.state, [{"ref": "O/R#1", "note": " why "}, {"ref": "o/r#2"}])
+        self.assertEqual(board.load_notes(self.state), {"o/r#1": "why"})
+        self.assertIn("- o/r#1 (size S): why",
+                      board.describe([card(1, "Ready", "S")], ["Ready"], board.load_notes(self.state)))
 
     def test_first_pass_has_no_overrides(self):
         project = FakeProject([card(1, "Blocked")])
@@ -750,68 +960,7 @@ class TestProjectGraphQL(unittest.TestCase):
             board.Project(gh, "o", 7)
 
 
-class TestRunWithBoard(Base):
-    """A whole work session with the board on: synced, applied, snapshotted."""
-    fake_container = TestRun.fake_container
-    fake_sandbox = TestRun.fake_sandbox
-
-    def test_full_run_writes_the_board(self):
-        self.cfg.project = 7
-        project = FakeProject(
-            [card(12, "Triage", repo="dirac-institute/middle-earth-ztf"),
-             card(7, "Backlog", repo="dirac-institute/middle-earth-gadget-factory")],
-            {r.github: [] for r in self.cfg.repos})
-        project.items["dirac-institute/middle-earth-ztf"] = [("z12", "dirac-institute/middle-earth-ztf#12"),
-                                                             ("z13", "dirac-institute/middle-earth-ztf#13")]
-        prompts_seen = []
-        real = self.fake_container
-
-        def container(cfg, *, name, run_dir, **kw):
-            if name.startswith("factory-prioritizer-"):
-                prompts_seen.append((run_dir / "prompt.md").read_text())
-                (run_dir / "out" / "board.json").write_text(json.dumps({"items": [
-                    {"ref": "dirac-institute/middle-earth-ztf#12", "status": "Ready", "size": "S"},
-                    {"ref": "dirac-institute/middle-earth-ztf#13", "status": "Blocked"},
-                    {"ref": "dirac-institute/middle-earth-gadget-factory#7", "status": "Ready"}]}))
-            return real(cfg, name=name, run_dir=run_dir, **kw)
-
-        self.sandboxed, self.calls, self.refreshes = [], [], 0
-        gh = protected_github()
-        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
-        gh.open_pulls.return_value = []
-        with mock.patch("factory.containers.run_agent", container), \
-             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
-             mock.patch("factory.cycle.GitHub", return_value=gh), \
-             mock.patch("factory.cycle.open_project", return_value=project), \
-             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
-             mock.patch("factory.notify.post"):
-            self.assertTrue(cycle.run(self.cfg))
-        # The sync added #13 before the first pass, and the prompt showed it.
-        self.assertIn("- dirac-institute/middle-earth-ztf#13", prompts_seen[0])
-        self.assertIn("/run/factory/out/board.json", prompts_seen[0])
-        self.assertEqual(project.column("Ready"), ["dirac-institute/middle-earth-ztf#12"])
-        self.assertEqual(project.column("Blocked"), ["dirac-institute/middle-earth-ztf#13"])
-        self.assertEqual(project.column("Backlog"), ["dirac-institute/middle-earth-gadget-factory#7"])
-        self.assertTrue((self.cfg.state() / board.SNAPSHOT).exists())
-
-    def test_unreadable_board_doesnt_stop_the_run(self):
-        self.cfg.project = 7
-        self.sandboxed, self.calls, self.refreshes = [], [], 0
-        gh = protected_github()
-        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
-        gh.open_pulls.return_value = []
-        with mock.patch("factory.containers.run_agent", self.fake_container), \
-             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
-             mock.patch("factory.cycle.GitHub", return_value=gh), \
-             mock.patch("factory.cycle.open_project", side_effect=board.BoardError("no project")), \
-             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
-             mock.patch("factory.notify.post") as post:
-            self.assertTrue(cycle.run(self.cfg))
-        self.assertEqual(len(self.sandboxed), 2)
-        needs = [c[0][1] for c in post.call_args_list if "needs you" in c[0][1]]
-        self.assertEqual(len(needs), 1)               # reported once, not per pass
-        self.assertIn("Projects: Read and write", needs[0])
-
+class TestBoardSync(Base):
     def test_scheduled_sync(self):
         self.cfg.project = 7
         project = FakeProject([], {r.github: [] for r in self.cfg.repos})

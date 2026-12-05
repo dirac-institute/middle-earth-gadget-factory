@@ -85,7 +85,6 @@ class Config:
     min_minutes_for_session: int
     max_coding_sessions: int
     factory_repo: str
-    queue_issue: str
     project: int                           # the kanban board: org project number, 0 = none
     board_sync_minutes: int                # how often to add new items to the board, 0 = never
     git_name: str
@@ -138,7 +137,6 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
         min_minutes_for_session=sched["min_minutes_for_session"],
         max_coding_sessions=sched["max_coding_sessions"],
         factory_repo=gh.get("factory_repo", ""),
-        queue_issue=gh.get("queue_issue", ""),
         project=int(gh.get("project", 0)),
         board_sync_minutes=int(sched.get("board_sync_minutes", 0)),
         git_name=gh["git_name"],

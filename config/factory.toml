@@ -50,14 +50,12 @@ board_sync_minutes = 15
 # The repository that holds this factory. The prioritization agent may open
 # PRs against it. Leave empty until it exists on GitHub.
 factory_repo = "dirac-institute/middle-earth-gadget-factory"
-# The issue (in factory_repo) where the controller publishes the work queue
-# the prioritization agent writes. Empty: the queue is only kept in the
-# run's log directory. (To be replaced by the kanban board: factory issue #32.)
-queue_issue = "dirac-institute/middle-earth-gadget-factory#1"
 # The kanban board: the number of a project owned by factory_repo's
 # organization (https://github.com/orgs/dirac-institute/projects/7). It shows
-# every open issue and PR of the repos below; the prioritizer ranks and costs
-# them there too (factory issue #31). 0: no board.
+# every open issue and PR of the repos below, and it is the work queue: the
+# prioritizer ranks the cards in its Ready column, coding sessions take them
+# from the top, and the controller moves each card as its session starts and
+# ends (factory issues #31 and #32). Required for work sessions.
 project = 7
 # The git author for agent commits.
 git_name = "Gadget factory agent"

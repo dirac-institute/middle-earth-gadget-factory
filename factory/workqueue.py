@@ -1,27 +1,22 @@
-"""The work queue: the prioritization agent's ranked list of what to work on.
+"""The work queue: the Ready column of the kanban board, top first.
 
-The prioritization agent writes it as markdown (queue.md in its output
-directory). The controller takes the work from it, in order, and publishes
-it to the queue issue on GitHub so the maintainer can read it and argue with
-it there.
+The prioritization agent ranks the work by putting cards in Ready in order
+(board.json; board.py applies it), and the maintainer steers by dragging
+cards. The controller reads the queue from the board before each coding
+session, so a card dragged to the top during a run is worked next.
 
-Only numbered lines that start with an owner/repo#N reference are queue
-entries; everything else in the file is commentary for people:
-
-    1. dirac-institute/middle-earth-ztf#12 — cost S — fixes the broken nightly tarball link
-    2. dirac-institute/middle-earth-gadget-monitor#40 — cost M — review feedback to address
+Each entry carries the prioritizer's note for its card ("why this, why
+now"), which the coding agent is shown.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
-ENTRY = re.compile(r"^\s*(\d+)\.\s+([\w.-]+/[\w.-]+)#(\d+)\b\s*(.*)$")
+from . import board
 
 
 @dataclass
 class Entry:
-    rank: int
     repo: str
     number: int
     note: str
@@ -31,12 +26,10 @@ class Entry:
         return f"{self.repo}#{self.number}"
 
 
-def parse(text: str) -> list[Entry]:
+def from_board(cards: list[board.Card], notes: dict[str, str]) -> list[Entry]:
+    """The open cards in Ready, in the board's order."""
     entries = []
-    for line in text.splitlines():
-        m = ENTRY.match(line)
-        if m:
-            note = m.group(4).lstrip("—-: ").strip()
-            entries.append(Entry(int(m.group(1)), m.group(2), int(m.group(3)), note))
-    entries.sort(key=lambda e: e.rank)
+    for c in board.ready(cards):
+        repo, _, number = c.ref.partition("#")
+        entries.append(Entry(repo, int(number), notes.get(c.ref.lower(), "")))
     return entries

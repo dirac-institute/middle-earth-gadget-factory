@@ -24,8 +24,9 @@ hand them out in later sessions.
   changed (or why you didn't).
 - **If it is an issue:** check for an open PR for it already
   (`gh pr list -R @REPO@ --state open --search "@ITEM_NUMBER@ in:body"`). If
-  an agent's PR exists, continue on its branch; if the maintainer has one,
-  stop and report that. Otherwise make the change on a new branch,
+  an agent's PR exists, continue on its branch, and treat it as above: its
+  feedback and bringing it up to date come first. If the maintainer has
+  one, stop and report that. Otherwise make the change on a new branch,
   `factory/@ITEM_NUMBER@-<short-slug>`, from `origin/main`. Partial progress is
   fine: do the part you can, and say what is left.
 - **If it is unclear** in a way that stops you, ask specific questions on it
