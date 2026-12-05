@@ -842,6 +842,19 @@ class TestBoard(Base):
         self.assertEqual(overrides, [])
         self.assertEqual(project.card("o/r#1").status, "Needs review")
 
+    def test_moving_a_card_to_triage_means_judge_it_again(self):
+        project = FakeProject([card(1, "Ready"), card(2, "Triage")])
+        self.pass_(project, [])
+        project.card("o/r#2").status = "Blocked"          # the maintainer parks it
+        overrides, _ = self.pass_(project, [])
+        self.assertEqual([o.status for o in overrides], ["Blocked"])
+        # Later they unblock it by moving it back to Triage: no override, and
+        # the old one ends, so the prioritizer can rank it into Ready.
+        project.card("o/r#2").status = "Triage"
+        overrides, _ = self.pass_(project, [{"ref": "o/r#2", "status": "Ready"}])
+        self.assertEqual(overrides, [])
+        self.assertEqual(project.card("o/r#2").status, "Ready")
+
     def test_in_progress_is_the_controllers(self):
         project = FakeProject([card(1, "Ready"), card(2, "Ready"), card(3, "Triage")])
         self.pass_(project, [])

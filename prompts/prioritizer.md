@@ -223,7 +223,9 @@ them (at the top, or below the same card), and keeps the size they set,
 whatever your file says. So rank around them: if the maintainer moved a
 card to the top of Ready, it is worked first. An override ends when the
 item is closed, when the card is moved again, or when a coding session
-works on it. If you think one is wrong now, say why in that card's note,
+works on it. A card the maintainer moves back to Triage is never an
+override: that's them handing it back to you to judge again, usually
+after doing whatever it waited on (look at the item for what changed). If you think one is wrong now, say why in that card's note,
 and ask on the item as in step 3 if it matters, rather than working
 against it.
 

@@ -311,7 +311,10 @@ def detect(cards: list[Card], snap: dict | None, now: str) -> list[Override]:
     """The differences between the live board and the factory's last snapshot.
 
     A card the factory hasn't seen before (added since by the sync, or by
-    hand) counts only if it isn't in Triage, where new cards go.
+    hand) counts only if it isn't in Triage, where new cards go. A move *to*
+    Triage is never an override: it means "judge this again", so the
+    prioritizer is free to move the card on (and any override the card had
+    ends, because it was moved).
     """
     if snap is None:
         return []           # nothing to compare with: the first pass
@@ -325,7 +328,7 @@ def detect(cards: list[Card], snap: dict | None, now: str) -> list[Override]:
             continue
         before = snap["cards"].get(c.id)
         moved = c.status.lower() != TRIAGE.lower() if before is None else c.status != before["status"]
-        if moved and c.status:
+        if moved and c.status and c.status.lower() != TRIAGE.lower():
             get(c).status = c.status
         if before is None:
             continue
