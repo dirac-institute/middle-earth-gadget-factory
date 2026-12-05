@@ -60,6 +60,8 @@ class Config:
     max_coding_sessions: int
     factory_repo: str
     queue_issue: str
+    project: int                           # the kanban board: org project number, 0 = none
+    board_sync_minutes: int                # how often to add new items to the board, 0 = never
     git_name: str
     git_email: str
     post_run_summary: bool
@@ -75,6 +77,11 @@ class Config:
             if r.github.lower() == github.lower():
                 return r
         return None
+
+    @property
+    def project_owner(self) -> str:
+        """The org that owns the board: the factory repo's."""
+        return self.factory_repo.partition("/")[0]
 
     # Directories under state_dir, made on first use.
     def state(self, *parts: str) -> Path:
@@ -106,6 +113,8 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
         max_coding_sessions=sched["max_coding_sessions"],
         factory_repo=gh.get("factory_repo", ""),
         queue_issue=gh.get("queue_issue", ""),
+        project=int(gh.get("project", 0)),
+        board_sync_minutes=int(sched.get("board_sync_minutes", 0)),
         git_name=gh["git_name"],
         git_email=gh["git_email"],
         post_run_summary=raw.get("slack", {}).get("post_run_summary", True),
