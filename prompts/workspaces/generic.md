@@ -41,7 +41,10 @@ traffic from the internet, and no real certificates. Don't reboot or shut
 down the VM; that ends your session.
 
 Don't try to get around what's missing with anything that reaches outside
-this VM (other hosts, real secrets, real hardware). Local stand-ins, like a
+this VM (other hosts, real secrets, real hardware), and never register this
+VM with an outside service (a CI runner with GitHub, an endpoint with
+Globus, a target with a monitor): real work or traffic would then reach a
+throwaway sandbox. Local stand-ins, like a
 bind mount to make a directory look like a mount point or a scratch config
 file you don't commit, are fine, as long as the PR says you used them.
 
