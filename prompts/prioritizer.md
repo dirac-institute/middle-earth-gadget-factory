@@ -41,9 +41,8 @@ judging what a change would take).
 
 ## The board
 
-A GitHub project holding every open issue in these repositories, and every
-open PR that closes no open issue (a PR that does shows on its issue's
-card). Its columns are its Status: @STATUSES@. The controller has just
+A GitHub project holding every open issue in these repositories. Cards are
+issues only; a PR shows on its issue's card. Its columns are its Status: @STATUSES@. The controller has just
 added any missing items to Triage. Here it is now, each column in board
 order, with the note you gave each card last time:
 
@@ -120,9 +119,15 @@ Cost each item: **S** (well under one session), **M** (about one session),
 **L** (more than one; say in its note how to split it, and what the first
 session should do).
 
-Cards are issues. A PR with feedback to address shows on its issue's card,
-and the coding agent handed the issue continues on its PR. A PR with no
-issue has a card of its own.
+Cards are issues. A PR's work (review feedback, conflicts, anything stale)
+is ranked through its issue's card, and the coding agent handed the issue
+continues on its PR. **Every open PR should have an issue.** If you find one
+that doesn't (it names none, and none names it), open an issue for it in
+the PR's repository: a marked one saying what the PR does and what's left,
+linking the PR, then comment on the PR (marked) pointing to the new issue.
+The next sync puts the issue on the board. A PR that names its issue in
+another repository (say, a service-side PR for a gadget-monitor issue) has
+one; note the link in the card's note.
 
 ## 3. Ask when it is the maintainer's call
 
@@ -175,8 +180,8 @@ applies it after you finish; you don't change the board yourself.
 ]}
 ```
 
-- One entry per card you have a view on. Use the card's ref as listed
-  above: for a PR that shows on its issue's card, the issue's.
+- One entry per card you have a view on, by the card's ref as listed
+  above (always an issue).
 - **status**: one of @SETTABLE@.
   - **Ready**: list the Ready cards **in rank order**, best first: that
     order is the work queue. Actionable items in repositories coding

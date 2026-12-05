@@ -20,8 +20,9 @@ field, set by the maintainer; nothing here touches it.
 
 Who writes what:
 
-- sync(): adds every open issue (and every PR with no open issue it closes)
-  in the configured repos to Triage. Nothing else. Runs on its own schedule
+- sync(): adds every open issue in the configured repos to Triage. Nothing
+  else. Cards are issues only: a PR shows on its issue's card, and a PR
+  with no issue gets one from the prioritizer. Runs on its own schedule
   and before each prioritizer pass.
 - The prioritizer writes board.json: the status and size it wants for each
   card, Ready cards in rank order. plan() and apply() turn that into GraphQL
@@ -123,16 +124,6 @@ query($owner: String!, $name: String!, $cursor: String) {
   }
 }"""
 
-OPEN_PULLS_QUERY = """
-query($owner: String!, $name: String!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: 100, after: $cursor) {
-      pageInfo { hasNextPage endCursor }
-      nodes { id number closingIssuesReferences(first: 10) { nodes { state } } }
-    }
-  }
-}"""
-
 ADD_MUTATION = """
 mutation($project: ID!, $content: ID!) {
   addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
@@ -198,25 +189,19 @@ class Project:
             cursor = items["pageInfo"]["endCursor"]
 
     def open_items(self, repo: str) -> list[tuple[str, str]]:
-        """(node ID, owner/repo#N) of the repo's open issues, and of its open PRs
-        that close no open issue (a PR that does shows on its issue's card)."""
+        """(node ID, owner/repo#N) of the repo's open issues. Cards are issues
+        only; a PR shows on its issue's card."""
         owner, name = repo.split("/")
-        found = []
-        for query, key in ((OPEN_ISSUES_QUERY, "issues"), (OPEN_PULLS_QUERY, "pullRequests")):
-            cursor = None
-            while True:
-                data = self.gh.graphql(query, {"owner": owner, "name": name, "cursor": cursor})
-                conn = (data.get("repository") or {}).get(key)
-                if conn is None:
-                    raise BoardError(f"can't read {repo}")
-                for node in conn["nodes"]:
-                    closes = (node.get("closingIssuesReferences") or {}).get("nodes", [])
-                    if any(i.get("state") == "OPEN" for i in closes):
-                        continue
-                    found.append((node["id"], f"{repo}#{node['number']}"))
-                if not conn["pageInfo"]["hasNextPage"]:
-                    break
-                cursor = conn["pageInfo"]["endCursor"]
+        found, cursor = [], None
+        while True:
+            data = self.gh.graphql(OPEN_ISSUES_QUERY, {"owner": owner, "name": name, "cursor": cursor})
+            conn = (data.get("repository") or {}).get("issues")
+            if conn is None:
+                raise BoardError(f"can't read {repo}")
+            found += [(node["id"], f"{repo}#{node['number']}") for node in conn["nodes"]]
+            if not conn["pageInfo"]["hasNextPage"]:
+                break
+            cursor = conn["pageInfo"]["endCursor"]
         return found
 
     def add(self, content_id: str) -> str:

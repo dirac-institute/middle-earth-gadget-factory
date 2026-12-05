@@ -135,8 +135,9 @@ needs-input | blocked` line, which the controller reads.
 
 `factory/board.py`, `factory/workqueue.py`; factory issues #31 and #32. A
 GitHub project (`[github] project` in `config/factory.toml`) shows all the
-work: every open issue in the configured repos, and every open PR that
-closes no open issue (a PR that does shows on its issue's card). Columns
+work: every open issue in the configured repos. Cards are issues only: a
+PR shows on its issue's card, and the prioritizer opens an issue for any PR
+that has none, so the factory always works from issues. Columns
 are its Status. Its Size field is the prioritizer's cost. **It is the
 source of truth for what the factory works on:** coding sessions take the
 cards in Ready, top first.

@@ -934,15 +934,12 @@ class TestProjectGraphQL(unittest.TestCase):
                                  board.Card("c", "o/r#4", "MERGED", "", "S")])
         self.assertEqual(gh.graphql.call_args_list[2][0][1]["cursor"], "c")
 
-    def test_open_items_skip_prs_that_close_an_open_issue(self):
-        gh = self.gh(
-            self.page("issues", [{"id": "I1", "number": 1}]),
-            self.page("pullRequests", [
-                {"id": "P2", "number": 2, "closingIssuesReferences": {"nodes": [{"state": "OPEN"}]}},
-                {"id": "P3", "number": 3, "closingIssuesReferences": {"nodes": [{"state": "CLOSED"}]}},
-                {"id": "P4", "number": 4, "closingIssuesReferences": {"nodes": []}}]))
+    def test_open_items_are_issues_only(self):
+        gh = self.gh(self.page("issues", [{"id": "I1", "number": 1}, {"id": "I5", "number": 5}]))
         self.assertEqual(board.Project(gh, "o", 7).open_items("o/r"),
-                         [("I1", "o/r#1"), ("P3", "o/r#3"), ("P4", "o/r#4")])
+                         [("I1", "o/r#1"), ("I5", "o/r#5")])
+        # One query per page of issues; PRs are never asked for.
+        self.assertTrue(all("pullRequests" not in c[0][0] for c in gh.graphql.call_args_list[1:]))
 
     def test_set_looks_options_up_by_name(self):
         gh = self.gh({})
