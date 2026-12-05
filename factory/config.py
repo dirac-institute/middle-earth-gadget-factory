@@ -96,6 +96,10 @@ class Config:
     sandbox: dict
     repos: list[Repo]
     autonomy: dict = field(default_factory=dict)
+    # [usage]: the plan-usage gate (factory/usage.py).
+    usage_gate: bool = True
+    usage_five_hour_buffer: float = 15.0
+    usage_week_buffer: float = 30.0
 
     def repo(self, github: str) -> Repo | None:
         for r in self.repos:
@@ -126,6 +130,7 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
     state_dir = os.environ.get("FACTORY_STATE_DIR", raw["paths"]["state_dir"])
 
     sched, gh, rt = raw["schedule"], raw["github"], raw["agent_runtime"]
+    usage = raw.get("usage", {})
     return Config(
         secrets_dir=Path(secrets_dir),
         state_dir=Path(state_dir),
@@ -148,4 +153,7 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
         sandbox=raw["sandbox"],
         repos=[Repo(**r) for r in raw.get("repos", [])],
         autonomy=autonomy,
+        usage_gate=bool(usage.get("gate", True)),
+        usage_five_hour_buffer=float(usage.get("five_hour_buffer", 15)),
+        usage_week_buffer=float(usage.get("week_buffer", 30)),
     )

@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import autonomy, containers, notify
+from . import autonomy, containers, notify, usage
 from .config import AgentSettings, Config, Repo
 from .providers import Provider, SessionResult
 from .sandbox import base_image, seed
@@ -62,6 +62,8 @@ class RunContext:
     # Repos (owner/name, lower case) whose main isn't protected by a ruleset,
     # found by the preflight. Coding agents don't work on them.
     unprotected: set[str] = field(default_factory=set)
+    # Plan usage: read around each session, and the gate before it (usage.py).
+    meter: "usage.Meter | None" = None
 
     def minutes_left(self) -> float:
         return (self.deadline - time.monotonic()) / 60

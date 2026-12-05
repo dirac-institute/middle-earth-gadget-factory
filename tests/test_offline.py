@@ -16,7 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from factory import agents, autonomy, board, config, cycle, prompts, scheduler, workqueue  # noqa: E402
+from factory import (agents, autonomy, board, config, cycle, prompts, scheduler,  # noqa: E402
+                     usage, workqueue)
 from factory.providers.base import SessionResult  # noqa: E402
 
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
@@ -25,6 +26,12 @@ RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n
 def login(access):
     return json.dumps({"claudeAiOauth": {"accessToken": access, "refreshToken": "r-" + access,
                                          "expiresAt": 0, "refreshTokenExpiresAt": 4102444800000}})
+
+
+def plan_reading(five, week, five_reset="2026-12-05T06:00:00.123+00:00",
+                 week_reset="2026-12-10T00:00:00+00:00"):
+    return {"five_hour": float(five), "seven_day": float(week),
+            "five_hour_resets_at": five_reset, "seven_day_resets_at": week_reset}
 
 
 def protected_github(unprotected=(), bypass="never"):
@@ -51,6 +58,18 @@ class Base(unittest.TestCase):
             self.cfg = config.load()
         self.cfg.queue_issue = "o/factory#1"
         self.cfg.project = 0        # the board tests turn it on
+        # The plan's usage, as the (faked) usage endpoint reports it: plenty
+        # of room unless a test changes it.
+        self.plan = plan_reading(10, 20)
+        usage = mock.patch("factory.providers.claude_code.ClaudeCode.plan_usage",
+                           side_effect=lambda secrets: self.plan_now())
+        usage.start()
+        self.addCleanup(usage.stop)
+
+    def plan_now(self):
+        if isinstance(self.plan, Exception):
+            raise self.plan
+        return dict(self.plan)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -474,6 +493,123 @@ class TestRun(Base):
         self.assertEqual(self.calls, ["factory-health-check"])      # no prioritizer
         self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Needs review")
 
+    # ── the plan-usage gate (factory/usage.py) ──────────────────────────────
+
+    def usage_records(self):
+        return usage.load(self.cfg.state_dir)
+
+    def test_usage_is_recorded_and_reported(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 1
+        post = self.run_session(gh, project)
+        recs = self.usage_records()
+        self.assertEqual([(r["kind"], r["label"], r["item"]) for r in recs],
+                         [("prioritizer", "prioritizer-opening", ""),
+                          ("coder", "coder-1", "dirac-institute/middle-earth-ztf#12"),
+                          ("prioritizer", "prioritizer-closing", "")])
+        self.assertEqual(recs[1]["before"]["five_hour"], 10.0)
+        self.assertEqual(recs[1]["five_hour_used"], 0.0)
+        summary = post.call_args[0][1]
+        self.assertIn("Plan usage: 5-hour window 10% → 10% (+0), week 20% → 20% (+0).", summary)
+        self.assertIn("coder-1 dirac-institute/middle-earth-ztf#12 +0", summary)
+        self.assertNotIn("held back", summary)
+
+    def test_gate_stops_coding_when_the_window_fills(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 6
+        self.plan = plan_reading(30, 20)
+
+        def sandbox(ctx, agent, *, label, prompt, repo, extra_env=None):
+            self.sandboxed.append((repo.name, label))
+            self.plan = plan_reading(self.plan["five_hour"] + 20, self.plan["seven_day"] + 2)
+            return agents.Outcome(SessionResult(True, "FACTORY_RESULT: worked", False), "worked",
+                                  ctx.run_dir / f"{label}.jsonl")
+
+        post = self.run_session(gh, project, sandbox=sandbox)
+        # Needs: 15 (a coder's default) + 5 (the closing pass) + 15 buffer at
+        # 30%; then the 20 the first session took (the opening pass, just
+        # recorded, took 0), at 50%; at 70%, no room.
+        self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
+                                          ("middle-earth-service-example", "coder-2")])
+        self.assertEqual(self.calls[-1], "factory-prioritizer-closing")
+        # The third card wasn't started.
+        self.assertEqual(project.card("dirac-institute/middle-earth-gadget-factory#9").status,
+                         "Ready")
+        recs = self.usage_records()
+        self.assertEqual([r.get("five_hour_used") for r in recs], [0.0, 20.0, 20.0, 0.0])
+        self.assertEqual([r.get("week_used") for r in recs], [0.0, 2.0, 2.0, 0.0])
+        summary = post.call_args[0][1]
+        self.assertIn("5-hour window 30% → 70% (+40), week 20% → 24% (+4)", summary)
+        self.assertIn("Sessions held back: no room in the plan for a coder session: "
+                      "5-hour window 70% + 20 + 15 buffer", summary)
+
+    def test_gate_learns_from_recorded_sessions(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 1
+        self.cfg.state()
+        old = {"kind": "coder", "label": "coder-1", "five_hour_used": 45.0, "week_used": 1.0}
+        (self.cfg.state_dir / usage.RECORD).write_text(json.dumps(old) + "\n" + "not json\n")
+        # 41 + 45 + 15 > 100 (the opening pass, just recorded, took 0).
+        self.plan = plan_reading(41, 20)
+        post = self.run_session(gh, project)
+        self.assertEqual(self.sandboxed, [])
+        self.assertIn("coder 45/1 (max of last 1)", post.call_args[0][1])
+
+    def test_usage_command(self):
+        import contextlib
+        import io
+        from factory.__main__ import main
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 1
+        self.run_session(gh, project)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch("factory.config.load",
+                                                         return_value=self.cfg):
+            self.assertEqual(main(["usage", "5"]), 0)
+        text = out.getvalue()
+        self.assertIn("now: 5-hour window 10%, week 20%", text)
+        self.assertIn("coder-1", text)
+        self.assertIn("dirac-institute/middle-earth-ztf#12", text)
+        self.assertIn("coder: 5-hour window per session, last 1: median 0, max 0", text)
+
+    def test_gate_keeps_the_week_buffer(self):
+        gh, project = self.github(), self.board()
+        self.plan = plan_reading(0, 70)         # 70 + 1 + 30 > 100: not even the prioritizer
+        post = self.run_session(gh, project)
+        self.assertEqual(self.calls, ["factory-health-check"])
+        self.assertEqual(self.sandboxed, [])
+        self.assertIn("no room in the plan for a prioritizer session", post.call_args[0][1])
+        self.assertEqual(self.usage_records(), [])
+
+    def test_no_usage_reading_holds_sessions_back_and_is_reported_once(self):
+        gh, project = self.github(), self.board()
+        self.plan = RuntimeError("HTTP Error 500")
+        post = self.run_session(gh, project)
+        self.assertEqual(self.calls, ["factory-health-check"])
+        needs = [c[0][1] for c in post.call_args_list if "needs you" in c[0][1]]
+        self.assertEqual(len(needs), 1)
+        self.assertIn("couldn't read the Claude plan usage", needs[0])
+        self.assertIn("gate = false", needs[0])
+        self.assertIn("Plan usage: unavailable (RuntimeError: HTTP Error 500)", post.call_args[0][1])
+        # The next run doesn't repeat the message; one that can read it says so.
+        post = self.run_session(gh, project)
+        self.assertFalse([c for c in post.call_args_list if "needs you" in c[0][1]])
+        self.plan = plan_reading(10, 20)
+        post = self.run_session(gh, project)
+        self.assertTrue([c for c in post.call_args_list if "plan usage again" in c[0][1]])
+
+    def test_gate_off_runs_anyway_and_still_reports(self):
+        gh, project = self.github(), self.board()
+        self.cfg.usage_gate = False
+        self.cfg.max_coding_sessions = 1
+        self.plan = RuntimeError("HTTP Error 500")
+        post = self.run_session(gh, project)
+        self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1")])
+        self.assertFalse([c for c in post.call_args_list if "needs you" in c[0][1]])
+        self.plan = plan_reading(99, 99)
+        post = self.run_session(gh, project)
+        self.assertIn("Plan usage: 5-hour window 99%", post.call_args[0][1])
+
     def test_missing_secret_aborts_and_notifies(self):
         (self.cfg.secrets_dir / "claude-credentials.json").unlink()
         with mock.patch("factory.cycle.GitHub"), \
@@ -568,6 +704,67 @@ class TestRun(Base):
             cycle.run(self.cfg, "login-check")
         self.assertEqual((self.cfg.secrets_dir / "claude-credentials.json").read_text(), before)
 
+
+
+class TestUsage(unittest.TestCase):
+    """factory/usage.py's arithmetic, and the provider's endpoint call."""
+
+    def test_used_within_one_window(self):
+        a, b = plan_reading(10, 20), plan_reading(35, 24, five_reset="2026-12-05T06:00:00.9+00:00")
+        self.assertEqual(usage.used([a, b]), 25)
+        self.assertEqual(usage.used([a, b], "seven_day"), 4)
+
+    def test_used_across_a_window_reset(self):
+        # 80% -> the window resets -> 10%: 10 points used, not -70.
+        a = plan_reading(80, 20, five_reset="2026-12-05T01:00:00+00:00")
+        b = plan_reading(10, 21, five_reset="2026-12-05T06:00:00+00:00")
+        self.assertEqual(usage.used([a, b]), 10)
+        # A window not open yet (0%, no reset time) that opens.
+        closed = plan_reading(0, 20, five_reset=None)
+        self.assertEqual(usage.used([closed, b]), 10)
+        self.assertEqual(usage.used([]), 0)
+
+    def test_need_uses_recent_sessions_of_the_kind(self):
+        hist = [{"kind": "coder", "five_hour_used": 30, "week_used": 2}] + \
+               [{"kind": "coder", "five_hour_used": 5, "week_used": 1}] * usage.HISTORY + \
+               [{"kind": "prioritizer", "five_hour_used": 50, "week_used": 9},
+                {"kind": "coder", "label": "no readings"}]
+        self.assertEqual(usage.need(hist, "coder"), (5, 1, usage.HISTORY))
+        self.assertEqual(usage.need(hist, "prioritizer"), (50, 9, 1))
+        self.assertEqual(usage.need([], "coder"), (*usage.DEFAULT_NEED["coder"], 0))
+
+    def test_parse_usage(self):
+        from factory.providers.claude_code import parse_usage
+        got = parse_usage({"five_hour": {"utilization": 12.5, "resets_at": "t5"},
+                           "seven_day": None, "extra_usage": {}})
+        self.assertEqual(got, {"five_hour": 12.5, "five_hour_resets_at": "t5",
+                               "seven_day": 0.0, "seven_day_resets_at": None})
+        for bad in [{}, {"five_hour": {}}, [],
+                    {"five_hour": {"utilization": "x"}, "seven_day": {}}]:
+            with self.assertRaises(RuntimeError):
+                parse_usage(bad)
+
+    def test_endpoint_call(self):
+        import io
+        from factory.providers.claude_code import USAGE_URL, ClaudeCode
+        from factory.secrets import Secrets
+        fresh = json.loads(login("tok"))
+        fresh["claudeAiOauth"]["expiresAt"] = 4102444800000
+        secrets = Secrets({"claude-credentials.json": json.dumps(fresh)}, {})
+        reply = io.BytesIO(json.dumps({"five_hour": {"utilization": 7, "resets_at": "t"},
+                                       "seven_day": {"utilization": 3, "resets_at": "w"}}).encode())
+        with mock.patch("urllib.request.urlopen", return_value=reply) as urlopen:
+            got = ClaudeCode("1").plan_usage(secrets)
+        req = urlopen.call_args[0][0]
+        self.assertEqual(req.full_url, USAGE_URL)
+        self.assertEqual(req.get_header("Authorization"), "Bearer tok")
+        self.assertEqual((got["five_hour"], got["seven_day"]), (7.0, 3.0))
+        # An expired access token isn't used (only Claude Code refreshes it).
+        expired = Secrets({"claude-credentials.json": login("old")}, {})
+        with mock.patch("urllib.request.urlopen") as urlopen, \
+                self.assertRaisesRegex(RuntimeError, "expired"):
+            ClaudeCode("1").plan_usage(expired)
+        urlopen.assert_not_called()
 
 
 class TestRulesetCheck(unittest.TestCase):
