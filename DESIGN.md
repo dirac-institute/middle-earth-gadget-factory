@@ -113,15 +113,16 @@ A **work session** (nightly):
    the factory repo, the controller checks the PRs it touched against
    `[policy]` in `config/autonomy.toml` (see "Guardrails"). Stop after
    `max_coding_sessions`, when time runs short (time is kept back for
-   step 4), or when a session reports `blocked` (an environment problem
+   step 4), when the plan has no room for another session (see "Plan
+   usage"), or when a session reports `blocked` (an environment problem
    that would hit the next one too).
 4. **Prioritize (closing).** The prioritizer runs again, told what each
    coding session did and where its card went, and re-ranks. This is the
    board the maintainer sees during the day, so it's also when the
    prioritizer raises priority calls the night's work made necessary. The
    maintainer's moves and answers then shape the next session's opening pass.
-5. **Summarize.** One line per session, posted to Slack (each item worked
-   already has its comment).
+5. **Summarize.** One line per session, and the plan usage the run took,
+   posted to Slack (each item worked already has its comment).
 
 Two other kinds of run: **prioritize** (the prioritizer alone; none
 scheduled yet) and the daily **login check** (the preflight alone, posting
@@ -130,6 +131,28 @@ morning rather than at 1 AM).
 
 Every agent ends with a `FACTORY_RESULT: worked | nothing-to-do |
 needs-input | blocked` line, which the controller reads.
+
+### Plan usage
+
+`factory/usage.py`, ported from gadget-monitor's `nightly/usage.py`
+(factory issue #4). The factory shares the Claude plan's limits (a rolling
+5-hour window and a week) with the maintainer's own use. Before and after
+every agent session the controller reads how much of each is used (the
+numbers `/usage` shows in Claude Code; the provider's `plan_usage()`, from
+the endpoint Claude Code calls, with the factory's login) and appends the
+session to `plan-usage.jsonl` in the state directory.
+
+A session starts only if, for both the window and the week, the usage now
+plus the most a recent session of its kind used (the last 14; a guess
+until there are any) plus a buffer stays within 100%. A coding session in
+a work session also needs room for the closing prioritizer pass. The
+buffers are `[usage]` in `config/factory.toml`; the week's is larger
+because running out of the week locks the maintainer out for days. When
+there's no room, coding stops (a prioritizer pass is skipped), and the run
+summary says why. The endpoint isn't documented: with no reading the gate
+stays shut and Slack says so (once, then daily); `[usage] gate = false`
+runs without it, still recording what it can. `factoryctl usage` shows the
+usage now and recent sessions'.
 
 ### The kanban board
 
@@ -357,8 +380,9 @@ Known gaps (each is an issue in the factory repo):
 - All agents post as the maintainer's GitHub account, told apart only by a
   `🤖` marker line.
 - Slack is one-way: the maintainer answers on GitHub.
-- There is no plan-usage budget yet, only time, turn and session limits
-  (the nightly agent's `usage.py` should be ported).
+- The plan-usage gate sizes a session by the most a recent one used; it
+  isn't sampled during a session, so one session much larger than usual
+  can still run the window out.
 
 ## Changing the factory
 

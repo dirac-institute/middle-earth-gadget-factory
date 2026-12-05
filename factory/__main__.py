@@ -15,6 +15,8 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
     factoryctl sandbox --repo NAME      boot a sandbox VM for a repo and hold it, to
                                         look around by hand (Ctrl-C ends it)
     factoryctl notify "text"            send a Slack message (tests the webhook)
+    factoryctl usage [N]                the Claude plan usage now, and the last N agent
+                                        sessions' (default 14)
     factoryctl show-prompt AGENT [--workspace vm|generic|container]
                                         print an agent's prompt with sample values
 """
@@ -30,7 +32,7 @@ import time
 # exec without -t, logs): these commands report progress as they go.
 print = functools.partial(print, flush=True)  # noqa: A001
 
-from . import agents, config, containers, cycle, notify, prompts, scheduler
+from . import agents, config, containers, cycle, notify, prompts, providers, scheduler, usage
 from .sandbox import base_image
 from .secrets import Secrets
 
@@ -164,6 +166,8 @@ def main(argv=None) -> int:
     p.add_argument("--repo", required=True)
     p = sub.add_parser("notify")
     p.add_argument("text")
+    p = sub.add_parser("usage")
+    p.add_argument("n", nargs="?", type=int, default=14, help="how many recent sessions")
     p = sub.add_parser("show-prompt")
     p.add_argument("agent", choices=sorted(agents.AGENT_TYPES))
     p.add_argument("--workspace", choices=["vm", "generic", "container"], default="vm",
@@ -182,6 +186,9 @@ def main(argv=None) -> int:
         return 0 if cycle.run(cfg, kind, item=args.item) else 1
     if args.cmd == "notify":
         return 0 if notify.post(Secrets.load(cfg.secrets_dir), args.text) else 1
+    if args.cmd == "usage":
+        print(usage.report(cfg, providers.get(cfg), Secrets.load(cfg.secrets_dir), args.n))
+        return 0
     handlers = {"check": cmd_check, "login": cmd_login, "prepare": cmd_prepare,
                 "sandbox": cmd_sandbox, "show-prompt": cmd_show_prompt}
     return handlers[args.cmd](cfg, args)

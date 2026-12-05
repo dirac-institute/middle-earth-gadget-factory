@@ -17,7 +17,8 @@ the maintainer's own use counts too.
   the week locks the maintainer out for days. Buffers and the on/off
   switch are `[usage]` in config/factory.toml.
 - **The summary.** The run's usage, start to end and per session, goes in
-  the run summary posted to Slack.
+  the run summary posted to Slack. `factoryctl usage` shows the usage now
+  and the recent sessions' (report()).
 
 The endpoint isn't a documented API. With no reading the gate stays shut
 (better a session lost than the maintainer locked out of the plan) and
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import statistics
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -244,3 +246,32 @@ class Meter:
         if self.stopped:
             lines.append(f"Sessions held back: {self.stopped}.")
         return "\n".join(lines)
+
+
+def report(cfg: Config, provider: Provider, secrets: Secrets, n: int = 14) -> str:
+    """The usage now and the last n sessions' usage, for `factoryctl usage`."""
+    lines = []
+    meter = Meter(cfg, provider, secrets, "report")
+    now = meter.read()
+    lines.append("now: " + (now.describe() if now else "the agent runtime doesn't report it"))
+    history = load(cfg.state_dir)
+    recent = history[-n:]
+    if not recent:
+        lines.append(f"no sessions recorded yet ({cfg.state_dir / RECORD})")
+        return "\n".join(lines)
+    lines.append(f"\n{'run':<26} {'session':<22} {'start%':>6} {'window':>6} {'week':>5}  item")
+    for r in recent:
+        before = r.get("before") or {}
+        if "five_hour_used" in r:
+            nums = f"{before.get('five_hour', 0):>6g} {r['five_hour_used']:>+6g} {r['week_used']:>+5g}"
+        else:
+            nums = f"{'(no reading)':>19}"
+        lines.append(f"{r.get('run', '?'):<26} {r.get('label', '?'):<22} {nums}  {r.get('item', '')}")
+    lines.append("")
+    for kind in sorted({r.get("kind", "?") for r in history}):
+        got = [r["five_hour_used"] for r in history if r.get("kind") == kind
+               and "five_hour_used" in r][-HISTORY:]
+        if got:
+            lines.append(f"{kind}: 5-hour window per session, last {len(got)}: median "
+                         f"{statistics.median(got):g}, max {max(got):g} percentage points")
+    return "\n".join(lines)
