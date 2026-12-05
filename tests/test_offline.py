@@ -16,7 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from factory import agents, autonomy, board, config, cycle, prompts, scheduler, workqueue  # noqa: E402
+from factory import (agents, autonomy, board, config, cycle, notify, prompts, runstate,  # noqa: E402
+                     scheduler, slack, workqueue)
 from factory.providers.base import SessionResult  # noqa: E402
 
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
@@ -363,6 +364,37 @@ class TestRun(Base):
         self.assertEqual(saved["claudeAiOauth"]["accessToken"], "refreshed-4")
         self.assertTrue((secrets_dir / ".claude-credentials.json.prev").exists())
         self.assertEqual(os.stat(secrets_dir / "claude-credentials.json").st_mode & 0o777, 0o600)
+
+    def test_slack_status_and_stop_mid_run(self):
+        """status and stop from Slack while a work session runs (the run in this
+        thread, as in the scheduler, and Slack's commands alongside it)."""
+        gh, project = self.github(), self.board()
+        self.cfg.slack_allowed_users = ["UBOSS"]
+        d = slack.Daemon(self.cfg, "b", "a")
+        real, seen = self.fake_sandbox, []
+
+        def sandbox(ctx, agent, **kw):
+            if not self.sandboxed:
+                seen.append(d.handle("UBOSS", "status", "C1"))
+                seen.append(d.handle("UBOSS", "stop", "C1"))
+                seen.append(d.handle("UBOSS", "status", "C1"))
+            return real(ctx, agent, **kw)
+
+        post = self.run_session(gh, project, sandbox=sandbox)
+        status, stop, after = seen
+        self.assertIn("*Running:* session run", status)
+        self.assertIn("*Now:* coder on dirac-institute/middle-earth-ztf#12", status)
+        self.assertIn("1. dirac-institute/middle-earth-gpu#3", status)
+        self.assertIn("Stopping run", stop)
+        self.assertIn("*Stopping:* <@UBOSS> asked", after)
+        # One coding session, then no more, and no closing pass.
+        self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1")])
+        self.assertEqual(self.calls, ["factory-health-check", "factory-prioritizer-opening"])
+        self.assertIn("Stopped early: <@UBOSS> asked to.", post.call_args[0][1])
+        # The request applied to that run only.
+        self.assertEqual(runstate.stop_requested(self.cfg), "")
+        self.assertIn("*Running:* nothing.", d.status())
+        self.assertIn("1 coding session(s)", d.status())
 
     def test_card_dragged_to_the_top_is_worked_next(self):
         gh, project = self.github(), self.board()
@@ -985,6 +1017,193 @@ class TestBoardSync(Base):
                 project.items[self.cfg.repos[0].github].append(("y", self.cfg.repos[0].github + "#2"))
                 cycle.board_sync(self.cfg)
             self.assertEqual(len(project.cards), 1)
+
+
+# ── Slack ────────────────────────────────────────────────────────────────────
+
+class FakeBoltApp:
+    """slack_bolt.App: records the listeners registered on it."""
+    instances = []
+
+    def __init__(self, token):
+        self.token, self.events, self.commands = token, {}, {}
+        FakeBoltApp.instances.append(self)
+
+    def event(self, name):
+        return lambda f: self.events.setdefault(name, f)
+
+    def command(self, name):
+        return lambda f: self.commands.setdefault(name, f)
+
+
+class FakeSocketModeHandler:
+    fail = None
+
+    def __init__(self, app, app_token):
+        self.app, self.app_token, self.connected = app, app_token, False
+
+    def connect(self):
+        if FakeSocketModeHandler.fail:
+            raise FakeSocketModeHandler.fail
+        self.connected = True
+
+
+def fake_bolt():
+    """sys.modules entries that stand in for the slack_bolt package."""
+    root = mock.MagicMock(App=FakeBoltApp)
+    adapter = mock.MagicMock(SocketModeHandler=FakeSocketModeHandler)
+    return {"slack_bolt": root, "slack_bolt.adapter": mock.MagicMock(),
+            "slack_bolt.adapter.socket_mode": adapter}
+
+
+class SlackBase(Base):
+    def setUp(self):
+        super().setUp()
+        FakeBoltApp.instances, FakeSocketModeHandler.fail = [], None
+        self.cfg.slack_allowed_users = ["UBOSS"]
+        notify.configure(self.cfg.state())
+
+    def tokens(self):
+        (self.cfg.secrets_dir / "slack-bot-token").write_text("xoxb-fake\n")
+        (self.cfg.secrets_dir / "slack-app-token").write_text("xapp-fake\n")
+
+    def start(self):
+        self.tokens()
+        with mock.patch.dict(sys.modules, fake_bolt()):
+            return slack.start(self.cfg)
+
+
+class TestSlack(SlackBase):
+    def test_config(self):
+        self.assertEqual(config.load().slack_allowed_users, [])     # nobody until set
+        self.assertEqual(config.load().slack_channel, "#gadget-factory")
+
+    def test_no_tokens_no_daemon(self):
+        with mock.patch.dict(sys.modules, fake_bolt()):
+            self.assertIsNone(slack.start(self.cfg))
+        self.assertEqual(FakeBoltApp.instances, [])
+
+    def test_connects_with_both_tokens(self):
+        d = self.start()
+        self.assertTrue(d.handler.connected)
+        self.assertEqual(d.handler.app_token, "xapp-fake")
+        self.assertEqual(d.handler.app.token, "xoxb-fake")
+
+    def test_failed_connection_is_reported_once_and_scheduling_goes_on(self):
+        FakeSocketModeHandler.fail = RuntimeError("invalid_auth")
+        with mock.patch("factory.notify.post") as post:
+            self.assertIsNone(self.start())
+            self.assertIsNone(self.start())
+        self.assertEqual(post.call_count, 1)
+        self.assertIn("invalid_auth", post.call_args[0][1])
+
+    def test_allow_list(self):
+        d = slack.Daemon(self.cfg, "b", "a")
+        self.assertIn("Sorry", d.handle("USTRANGER", "<@UBOT> prioritize", "C1"))
+        self.assertEqual(d.pending(), [])
+        self.cfg.slack_allowed_users = []
+        self.assertIn("(nobody yet)", d.handle("UBOSS", "status", "C1"))
+        self.cfg.slack_allowed_users = ["UBOSS"]
+        self.assertIn("*Running:* nothing.", d.handle("UBOSS", "<@UBOT>  Status", "C1"))
+        self.assertIn("`prioritize`", d.handle("UBOSS", "<@UBOT>", "C1"))
+        self.assertIn("I don't know `dance`", d.handle("UBOSS", "dance", "C1"))
+
+    def test_mentions_dms_and_the_slash_command(self):
+        app = self.start().handler.app
+        say = mock.MagicMock()
+        app.events["app_mention"]({"user": "UBOSS", "text": "<@UBOT> help", "channel": "C1",
+                                   "ts": "111.1"}, say)
+        self.assertEqual(say.call_args.kwargs["thread_ts"], "111.1")
+        self.assertIn("Commands", say.call_args.kwargs["text"])
+        # Only direct messages from people are answered as messages.
+        say.reset_mock()
+        app.events["message"]({"user": "UBOSS", "text": "help", "channel": "C1",
+                               "channel_type": "channel", "ts": "1"}, say)
+        app.events["message"]({"bot_id": "B1", "text": "help", "channel": "D1",
+                               "channel_type": "im", "ts": "2"}, say)
+        app.events["message"]({"user": "UBOSS", "subtype": "message_changed", "channel": "D1",
+                               "channel_type": "im", "ts": "3"}, say)
+        say.assert_not_called()
+        app.events["message"]({"user": "UBOSS", "text": "help", "channel": "D1",
+                               "channel_type": "im", "ts": "4", "thread_ts": "0.5"}, say)
+        self.assertEqual(say.call_args.kwargs["thread_ts"], "0.5")
+        ack, respond = mock.MagicMock(), mock.MagicMock()
+        app.commands["/factory"](ack, {"user_id": "USTRANGER", "text": "stop",
+                                       "channel_id": "C1"}, respond)
+        ack.assert_called_once()
+        self.assertIn("Sorry", respond.call_args[0][0])
+
+    def test_prioritize_is_queued_then_run_by_the_scheduler(self):
+        d = slack.Daemon(self.cfg, "b", "a")
+        self.assertIn("starting now", d.handle("UBOSS", "prioritize", "C1", "9.9"))
+        self.assertIn("already queued", d.handle("UBOSS", "prioritize", "C1", "9.9"))
+        self.assertIn("*Queued:* prioritizer pass", d.status())
+
+        def run(cfg, kind):
+            self.assertEqual(kind, "prioritize")
+            runstate.begin(cfg, "r1", kind)
+            runstate.end(cfg, "Factory run r1: 0 coding session(s).")
+            return True
+
+        with mock.patch("factory.cycle.run", side_effect=run), \
+             mock.patch("factory.notify.post_as_bot") as bot:
+            scheduler.serve_requests(self.cfg, d)
+        self.assertEqual(d.pending(), [])
+        said = [c.args for c in bot.call_args_list]
+        self.assertEqual(said[0], ("b", "C1", "Starting the prioritizer pass.", "9.9"))
+        self.assertIn("done. Factory run r1", said[1][2])
+        self.assertIn("*Last run:* `r1`", d.status())
+
+    def test_request_waits_for_the_lock(self):
+        d = slack.Daemon(self.cfg, "b", "a")
+        with cycle.run_lock(self.cfg):
+            self.assertIn("starts when the run going now finishes",
+                          d.handle("UBOSS", "prioritize", "C1"))
+            self.assertIn("something holds the run lock", d.status())
+            # A run started by hand (another process) holds it: say so.
+            with mock.patch("factory.notify.post_as_bot") as bot, \
+                 mock.patch("factory.containers.run_agent") as agent:
+                scheduler.serve_requests(self.cfg, d)
+            agent.assert_not_called()
+            self.assertIn("Couldn't start", bot.call_args_list[-1].args[2])
+
+    def test_stop_with_nothing_running_drops_the_queue(self):
+        d = slack.Daemon(self.cfg, "b", "a")
+        d.handle("UBOSS", "prioritize", "C1")
+        self.assertIn("Nothing is running. Dropped 1", d.handle("UBOSS", "stop", "C1"))
+        self.assertEqual(d.pending(), [])
+        self.assertEqual(runstate.stop_requested(self.cfg), "")
+
+    def test_unfinished_run_is_reported_as_such(self):
+        runstate.begin(self.cfg, "r0", "session")       # then the controller died
+        self.assertIn("didn't finish cleanly", slack.Daemon(self.cfg, "b", "a").status())
+
+    def test_bot_posting_falls_back_to_the_webhook(self):
+        from factory.secrets import Secrets
+        self.tokens()
+        (self.cfg.secrets_dir / "slack-webhook-url").write_text("https://hooks.example/x\n")
+        secrets = Secrets.load(self.cfg.secrets_dir)
+        notify.configure(self.cfg.state(), channel="#factory")
+        answers = []
+
+        def urlopen(req, timeout):
+            answers.append(req)
+            body = answers[-1].full_url.endswith("postMessage") and next(replies)
+            return mock.MagicMock(__enter__=lambda s: mock.MagicMock(read=lambda: body))
+
+        replies = iter([b'{"ok": true}', b'{"ok": false, "error": "not_in_channel"}'])
+        with mock.patch("urllib.request.urlopen", side_effect=urlopen):
+            self.assertTrue(notify.post(secrets, "hi"))
+            self.assertTrue(notify.post(secrets, "again"))
+        self.assertEqual([r.full_url for r in answers],
+                         [notify.POST_MESSAGE_URL, notify.POST_MESSAGE_URL, "https://hooks.example/x"])
+        self.assertEqual(answers[0].get_header("Authorization"), "Bearer xoxb-fake")
+        self.assertEqual(json.loads(answers[0].data), {"channel": "#factory", "text": "hi"})
+        # Without a channel, only the webhook.
+        notify.configure(self.cfg.state(), channel="")
+        with mock.patch("urllib.request.urlopen", side_effect=urlopen):
+            notify.post(secrets, "webhook")
+        self.assertEqual(answers[-1].full_url, "https://hooks.example/x")
 
 
 if __name__ == "__main__":
