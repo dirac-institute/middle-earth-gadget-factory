@@ -67,6 +67,19 @@ git_email = "gadget-factory@users.noreply.github.com"
 [slack]
 # Post a summary of each run (failures are always posted).
 post_run_summary = true
+# Where the factory's own Slack bot posts (factory issue #5), when the
+# `slack-bot-token` secret exists: a channel ID (C...) or #name. The bot
+# must be a member of the channel (in Slack: /invite @Gadget factory). If
+# posting through the bot fails, or there's no bot token, messages go
+# through the `slack-webhook-url` webhook instead. "" = the webhook only.
+channel = "#gadget-factory"
+# Who may command the factory in Slack (`status`, `stop`, `prioritize`):
+# Slack member IDs (in Slack: a person's profile, "..." menu, "Copy member
+# ID"; they look like "U0123ABCD"). Anyone else is politely refused.
+# A command can start agent sessions that spend Claude usage, so this is a
+# guardrail. Empty means nobody: the bot answers every command with a
+# refusal until IDs are added here (factory issue #6, question 6).
+allowed_users = []
 
 [agent_runtime]
 # Which AI runtime runs the agents. "claude-code" is the only one so far; see

@@ -14,7 +14,7 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
     factoryctl prepare                  build the agent image and the sandbox base image
     factoryctl sandbox --repo NAME      boot a sandbox VM for a repo and hold it, to
                                         look around by hand (Ctrl-C ends it)
-    factoryctl notify "text"            send a Slack message (tests the webhook)
+    factoryctl notify "text"            send a Slack message (tests the bot, or the webhook)
     factoryctl show-prompt AGENT [--workspace vm|generic|container]
                                         print an agent's prompt with sample values
 """
@@ -173,6 +173,9 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = config.load()
+    # The state directory is made by the first run; notify only writes there
+    # when a problem is reported.
+    notify.configure(cfg.state_dir, channel=cfg.slack_channel)
 
     if args.cmd == "scheduler":
         scheduler.main(cfg)

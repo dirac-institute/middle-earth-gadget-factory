@@ -23,6 +23,8 @@ KNOWN = {
     "github-token": "GitHub fine-grained token: Contents, Issues, Pull requests read/write",
     "claude-credentials.json": "the factory's Claude login; make it with `factoryctl login`",
     "slack-webhook-url": "Slack incoming webhook URL for notifications",
+    "slack-bot-token": "the Gadget factory Slack app's bot token (xoxb-...)",
+    "slack-app-token": "the Gadget factory Slack app's Socket Mode app-level token (xapp-...)",
 }
 
 # A tmpfs that exists in every container and VM we run in.

@@ -1,8 +1,11 @@
-"""Tell the maintainer things over Slack (an incoming webhook).
+"""Tell the maintainer things over Slack.
 
 Used by the controller for run summaries and for problems a person has to
-fix (expired login, missing secret, a sandbox that won't boot). If Slack
-isn't set up, or the post fails, the message still goes to the log.
+fix (expired login, missing secret, a sandbox that won't boot). Messages go
+through the factory's Slack bot (`slack-bot-token`, to `[slack] channel`)
+when there is one, so the bot can be answered in a thread (slack.py), and
+otherwise, or if that fails, through the incoming webhook
+(`slack-webhook-url`). If neither works, the message still goes to the log.
 """
 from __future__ import annotations
 
@@ -16,11 +19,19 @@ from .secrets import Secrets
 
 log = logging.getLogger(__name__)
 
+POST_MESSAGE_URL = "https://slack.com/api/chat.postMessage"
+
+# The channel the bot posts to (set by configure(); "" = webhook only).
+_channel = ""
+
 
 def post(secrets: Secrets | None, text: str) -> bool:
     log.info("notify: %s", text)
+    if secrets is not None and _channel and secrets.has("slack-bot-token"):
+        if post_as_bot(secrets.get("slack-bot-token"), _channel, text):
+            return True
     if secrets is None or not secrets.has("slack-webhook-url"):
-        log.warning("notify: no slack-webhook-url secret; message only logged")
+        log.warning("notify: no working Slack bot or slack-webhook-url secret; message only logged")
         return False
     req = urllib.request.Request(
         secrets.get("slack-webhook-url"),
@@ -35,14 +46,38 @@ def post(secrets: Secrets | None, text: str) -> bool:
         return False
 
 
+def post_as_bot(token: str, channel: str, text: str, thread_ts: str = "") -> bool:
+    """Post through the bot (chat.postMessage). False, logged, if it fails."""
+    body = {"channel": channel, "text": text}
+    if thread_ts:
+        body["thread_ts"] = thread_ts
+    req = urllib.request.Request(
+        POST_MESSAGE_URL, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json; charset=utf-8",
+                 "Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            answer = json.loads(resp.read() or b"{}")
+    except Exception as e:  # noqa: BLE001 -- a failed notification must never stop a run
+        log.error("notify: posting through the Slack bot failed: %s", e)
+        return False
+    # Slack answers 200 even for errors; "ok" says whether it worked. Common
+    # errors: not_in_channel (invite the bot), invalid_auth (a bad token).
+    if not answer.get("ok"):
+        log.error("notify: the Slack bot couldn't post: %s", answer.get("error", "no reason given"))
+        return False
+    return True
+
+
 # Where needs_human() remembers what it has already said (set by configure()).
 _seen_file: Path | None = None
 REMIND_HOURS = 24
 
 
-def configure(state_dir: Path) -> None:
-    global _seen_file
+def configure(state_dir: Path, channel: str = "") -> None:
+    global _seen_file, _channel
     _seen_file = state_dir / "notified.json"
+    _channel = channel
 
 
 def _load_seen() -> dict:
