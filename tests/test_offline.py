@@ -796,6 +796,7 @@ class TestRunWithBoard(Base):
 
     def test_unreadable_board_doesnt_stop_the_run(self):
         self.cfg.project = 7
+        self.cfg.max_coding_sessions = 3        # don't depend on config/factory.toml
         self.sandboxed, self.calls, self.refreshes = [], [], 0
         gh = protected_github()
         gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
