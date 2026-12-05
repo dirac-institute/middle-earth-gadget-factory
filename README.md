@@ -59,16 +59,20 @@ Each run's files are in `/usr/local/opt/gadget-factory/runs/<date_time>/`:
 final summary), `prioritizer-opening.jsonl`, `coder-N.jsonl` and
 `prioritizer-closing.jsonl` (full agent
 transcripts, one JSON event per line), `coder-N.console.log` (the VM's
-console) and `prioritizer-*/out/queue.md` and `board.json` (the board
-the prioritizer asked for; what the controller did with it is in
-`run.log`). Runs are kept 60 days.
+console) and `prioritizer-*/out/board.json` (the board the prioritizer
+asked for; what the controller did with it is in `run.log`). Runs are
+kept 60 days.
 
 The kanban board is [project 7](https://github.com/orgs/dirac-institute/projects/7)
-(DESIGN.md, "The kanban board"). Drag cards to steer the factory: it keeps
-your moves. The scheduler's log shows the board syncs; the state directory
-holds `board-snapshot.json` (the board as the factory last left it) and
-`board-overrides.json` (your moves it is holding to). Deleting both makes
-the next pass start fresh, with no overrides.
+(DESIGN.md, "The kanban board"). It is the work queue: coding sessions take
+the cards in Ready, top first. Drag cards to steer the factory: a card
+dragged to the top of Ready is worked next, and the factory keeps your
+moves. Each item worked gets a comment from the controller with the
+session's result. The scheduler's log shows the board syncs; the state
+directory holds `board-snapshot.json` (the board as the factory last left
+it), `board-overrides.json` (your moves it is holding to) and
+`board-notes.json` (the prioritizer's notes on the cards). Deleting the
+first two makes the next pass start fresh, with no overrides.
 
 Follow a session while it runs:
 
@@ -96,9 +100,8 @@ watching each step:
 1. **Secrets.** `/root/middle-earth-gadget-secrets` exists with
    `github-token` (done). Add `slack-webhook-url` (SECRETS.md). The Claude
    login comes in step 5.
-2. **GitHub.** Done: the factory repo and its queue issue
-   (dirac-institute/middle-earth-gadget-factory#1, set in `[github]
-   queue_issue`) exist, and every dirac-institute repo has the `main`
+2. **GitHub.** Done: the factory repo and its kanban board (project 7, set
+   in `[github] project`) exist, and every dirac-institute repo has the `main`
    ruleset (see "Protecting a repository"). Push this repo there.
 3. **Config.** Check `config/factory.toml`, especially the sandbox
    hostnames and service accounts for service-example and ZTF (made up
@@ -123,7 +126,7 @@ watching each step:
    `podman compose up -d --build` by hand; check `curl -k https://<fqdn>/`.
    Watch memory: the VM takes 4 GB on a 15 GB host that also runs the
    gadget stack.
-7. `deploy/factory.sh ctl run-now --prioritize-only`, and read the queue.
+7. `deploy/factory.sh ctl run-now --prioritize-only`, and look at the board.
 8. `deploy/factory.sh ctl run-now --item <a small issue>`, and read the PR.
 9. Then leave it on the schedule, and turn off the gadget-monitor nightly
    cron job, which this replaces.

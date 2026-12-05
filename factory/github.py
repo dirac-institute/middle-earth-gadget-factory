@@ -1,8 +1,8 @@
 """The few GitHub API calls the controller itself makes.
 
 Agents use `gh` directly; the controller only checks the token and each
-repo's branch rules, looks up what a queue entry is, publishes the queue
-and run summaries, checks factory PRs against the policy
+repo's branch rules, looks up what a queue entry is, comments each
+session's result on its item, checks factory PRs against the policy
 (cycle.check_policy_files), and writes the kanban board (board.py, through
 graphql()). Plain urllib, so the controller needs no extra
 packages.

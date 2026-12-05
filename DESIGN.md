@@ -13,8 +13,9 @@ in bounds. README.md covers running it.
    GitHub rules its token can't bypass. Prompts explain the rules; they are
    never the only thing enforcing them.
 2. **State lives in GitHub.** Each service's issues, PRs and commits are
-   its state. The factory's own state is its issues, PRs and the work-queue
-   issue. The controller keeps only logs and caches locally.
+   its state. The factory's own state is its issues, PRs and the kanban
+   board, which holds the work queue. The controller keeps only logs and
+   caches locally.
 3. **One switch.** The factory is one container on the host. Started, it
    runs on its schedule; stopped, nothing of it runs.
 4. **One agent at a time**, started by a schedule.
@@ -32,7 +33,7 @@ in bounds. README.md covers running it.
  host (production VM: gadget)
  ┌───────────────────────────────────────────────────────────────────────┐
  │ /root/middle-earth-gadget-secrets  (plaintext, root-only)             │
- │ /usr/local/opt/gadget-factory      (logs, queue, base image, scratch) │
+ │ /usr/local/opt/gadget-factory      (logs, board state, image, scratch)│
  │                                                                       │
  │  controller container "gadget-factory"  (deploy/factory.sh start|stop)│
  │  ┌─────────────────────────────────────────────────────────────────┐  │
@@ -41,14 +42,14 @@ in bounds. README.md covers running it.
  │  │  work session (nightly):                                        │  │
  │  │  1. preflight: secrets, GitHub token, AI login, disk            │  │
  │  │  2. prioritizer ──► agent container (podman inside podman)      │  │
- │  │       claude + gh, clones of all repos; writes queue.md         │  │
- │  │  3. for each queue entry (one at a time):                       │  │
+ │  │       claude + gh, clones of all repos; writes board.json       │  │
+ │  │  3. for each card in Ready, top first (one at a time):          │  │
  │  │       coder ──► the repo's workspace (`workspace` in config):   │  │
  │  │         service repo: sandbox VM (qemu-kvm, Rocky 10, throwaway │  │
  │  │           disk), claude + gh as root on a stand-in for its host │  │
  │  │         factory repo: agent container, code and offline tests   │  │
  │  │  4. prioritizer again: re-rank after the night's work           │  │
- │  │  5. summary ──► queue issue comment, Slack                      │  │
+ │  │  5. summary ──► a comment on each item worked, Slack            │  │
  │  │  daily login check: preflight only; Slack if it needs fixing    │  │
  │  └─────────────────────────────────────────────────────────────────┘  │
  └───────────────────────────────────────────────────────────────────────┘
@@ -57,7 +58,7 @@ in bounds. README.md covers running it.
 
 | Piece | Where | What it does |
 |---|---|---|
-| Controller | `factory/`, `images/controller/` | Scheduler, runs, preflight, starting agents, publishing the queue, notifications |
+| Controller | `factory/`, `images/controller/` | Scheduler, runs, preflight, starting agents, the kanban board, notifications |
 | Agent runtime | `factory/providers/`, `images/agent/` | How an AI agent is logged in, configured and launched |
 | Agent types | `factory/agents.py`, `prompts/` | Roles: `prioritizer` (container), `coder` (the repo's workspace: a sandbox VM, faithful or generic, or a container; `prompts/workspaces/`) |
 | Sandbox VMs | `factory/sandbox/`, `templates/sandbox/` | Throwaway stand-ins for production hosts |
@@ -95,25 +96,32 @@ A **work session** (nightly):
    its default branch (no deletion, no force-push, PRs only) that the
    token's user can't bypass. A repo without one is reported the same way
    and skipped by coding sessions; the run goes on without it.
-2. **Prioritize (opening).** The prioritization agent reads every repo's
-   issues and PRs, the maintainer's comments on the queue issue, and
-   earlier run summaries. It ranks and costs the work and writes
-   `queue.md`. The controller publishes that as the queue issue's body.
-3. **Code.** For each entry, in order: a fresh workspace for that repo
+2. **Prioritize (opening).** The controller syncs the kanban board (see
+   below) and notes the maintainer's moves on it. The prioritization agent
+   reads every repo's issues and PRs (the controller's comments on them
+   are the record of earlier sessions) and the board. It ranks and costs
+   the work and writes `board.json`; the controller applies it, so the
+   board's Ready column, top first, is the work queue.
+3. **Code.** Before each session the controller reads Ready again and
+   takes the top card it hasn't tried this run, so a card the maintainer
+   drags to the top mid-run is worked next. For each: a fresh workspace for that repo
    (a sandbox VM for a service repo, faithful or generic; a container for
    the factory's own; none for a `none` repo, whose entries are skipped),
-   one coding agent told to work on **that entry only**. After a session on
+   one coding agent told to work on **that item only**. Its card moves to
+   In progress for the session and then on by its result (see "The kanban
+   board"), and the controller comments the result on the item. After a session on
    the factory repo, the controller checks the PRs it touched against
    `[policy]` in `config/autonomy.toml` (see "Guardrails"). Stop after
    `max_coding_sessions`, when time runs short (time is kept back for
    step 4), or when a session reports `blocked` (an environment problem
    that would hit the next one too).
 4. **Prioritize (closing).** The prioritizer runs again, told what each
-   coding session did, and re-ranks. This is the queue the maintainer reads
-   during the day, so it's also when the prioritizer raises priority calls
-   the night's work made necessary. The maintainer's comments then shape
-   the next session's opening pass.
-5. **Summarize.** One line per session, posted to the queue issue and Slack.
+   coding session did and where its card went, and re-ranks. This is the
+   board the maintainer sees during the day, so it's also when the
+   prioritizer raises priority calls the night's work made necessary. The
+   maintainer's moves and answers then shape the next session's opening pass.
+5. **Summarize.** One line per session, posted to Slack (each item worked
+   already has its comment).
 
 Two other kinds of run: **prioritize** (the prioritizer alone; none
 scheduled yet) and the daily **login check** (the preflight alone, posting
@@ -125,40 +133,70 @@ needs-input | blocked` line, which the controller reads.
 
 ### The kanban board
 
-`factory/board.py`; factory issue #31 (part 1 of 2). A GitHub project
-(`[github] project` in `config/factory.toml`) shows all the work: every
-open issue in the configured repos, and every open PR that closes no open
-issue (a PR that does shows on its issue's card). Columns are its Status:
-Backlog, Triage, Ready, In progress, Blocked, Needs review, Done. Its Size
-field is the prioritizer's cost. In part 1 the board is a view: coding
-still takes its work from `queue.md`. Part 2 (#32) makes it the source.
+`factory/board.py`, `factory/workqueue.py`; factory issues #31 and #32. A
+GitHub project (`[github] project` in `config/factory.toml`) shows all the
+work: every open issue in the configured repos, and every open PR that
+closes no open issue (a PR that does shows on its issue's card). Columns
+are its Status. Its Size field is the prioritizer's cost. **It is the
+source of truth for what the factory works on:** coding sessions take the
+cards in Ready, top first.
+
+| Column | Who moves cards into it |
+|---|---|
+| Backlog | the maintainer only; the factory never moves a card into or out of it |
+| Triage | the sync (new items), the prioritizer (not judged yet), the controller (a session with nothing to do) |
+| Ready | the prioritizer, in rank order; the controller, after a session that needs another |
+| In progress | the controller only, while a coding session works on the card |
+| Blocked, Needs review | the prioritizer, and the controller after a session; they agree with the labels of the same names |
+| Done | GitHub, on close or merge; the factory never sets it (the "Auto-close issue" workflow would close the issue) |
 
 - **Sync.** The org allows one auto-add workflow, so the controller adds
   missing items itself, to Triage: every `board_sync_minutes` (no agent, no
   Claude usage; skipped while a run holds the lock) and before each
   prioritizer pass. It changes nothing else.
 - **The prioritizer decides, the controller writes.** The prompt shows
-  the board; the prioritizer writes `board.json` next to `queue.md` (each
-  card's status and size, Ready in rank order) and the controller applies
-  it through GraphQL. The agent never writes the board.
-- **What the factory never does:** set Done (the project's "Auto-close
-  issue" workflow would then close the issue, and agents don't close
-  issues), or move a card into or out of Backlog, which is the
-  maintainer's.
+  the board, with the prioritizer's note on each card from last time; the
+  prioritizer writes `board.json` (each card's status, size and a one-line
+  note, Ready in rank order) and the controller applies it through
+  GraphQL. The agent never writes the board. The note on a Ready card is
+  shown to the coding agent ("why this, why now").
+- **Cards move as the work happens.** When a coding session starts, its
+  card goes to In progress. When it ends, by its `FACTORY_RESULT` and the
+  `Blocked` / `Needs Review` labels on the item and on open PRs that refer
+  to it (`board.result_column()`):
+
+  | Result | Card goes to |
+  |---|---|
+  | `worked` | Blocked if labelled so; Needs review if labelled so or it has an open PR; else Ready (more to do) |
+  | `needs-input` | Blocked or Needs review, as labelled; Blocked if neither |
+  | `nothing-to-do` | Blocked or Needs review, as labelled; else Triage, to be judged again |
+  | `blocked`, a timeout, a failed sandbox | Ready, where the prioritizer re-ranks it |
+
+  A card the maintainer moved during the session is left where they put
+  it. The controller comments the result, and where the card went, on the
+  item. A run that stops mid-session (a crash, a lost login) can leave a
+  card in In progress; the next prioritizer pass moves it on.
 - **The maintainer's moves.** Everything is written as the maintainer's
   account, so GitHub can't say who moved a card. After applying, the
   controller saves the board (`board-snapshot.json` in the state
-  directory); before the next pass, anything different is the
-  maintainer's: a column change, a size, or a card dragged within or into
+  directory), and records its own moves around coding sessions in it.
+  Before the next pass, anything different is the maintainer's: a column
+  change (In progress included), a size, or a card dragged within or into
   Ready (found by comparing the order of the whole board). These
   *overrides* are kept in `board-overrides.json`, shown to the prioritizer,
   and enforced when applying: the card keeps its column and size, and a
   card placed in Ready goes back to the top, or below the same card. One
   ends when the item closes, the card is moved again, or a coding session
-  works on the item. Moves into In progress don't count, because the
-  project's "Pull request linked to issue" workflow makes them.
-- A board that can't be read or written is reported (once, then daily)
-  and the run goes on without it.
+  works on the item. Between passes, a drag in Ready takes effect at once:
+  the controller reads Ready before every coding session.
+- **The project's own workflows** are kept to adding items to Triage and
+  setting Done on close and merge. "Pull request linked to issue" (which
+  moves the issue to In progress) must be off: In progress means a session
+  is running, and a move into it would count as the maintainer's.
+- A board that can't be opened stops a work session (it holds the queue)
+  and is reported, once then daily. One that fails later in the run is
+  reported the same way, and the run goes on without it. `run-now --item`
+  doesn't need it.
 
 ### Why a prioritization agent hands out the work
 
@@ -169,9 +207,10 @@ whatever had feedback rather than what mattered most. Now one agent looks
 across all repos and ranks everything, PR feedback included, by importance
 and cost. Coding agents are handed exactly one item and told not to pick
 another. When the ranking is the maintainer's call, the prioritizer asks:
-a comment on the queue issue plus a Slack ping. It still writes a
-best-guess queue, so the run isn't held up. The maintainer can also steer
-by commenting on the queue issue, which the prioritizer reads every run.
+a comment on the item itself, labelled Blocked, plus a Slack ping. It
+still writes a best-guess ranking, so the run isn't held up. The
+maintainer can also steer by moving cards on the board, which the
+controller holds the prioritizer to.
 
 ### The agent runtime (and how to replace Claude)
 
@@ -346,5 +385,7 @@ call from `factory/cycle.py`.
 - **Podman inside the controller container**, rather than giving it the
   host's podman socket, so agent containers can't outlive it and the host's
   own containers (the gadget stack) are out of the controller's reach.
-- **The work queue as markdown in an issue**, so the maintainer can read and
-  argue with it where the rest of the work lives.
+- **The work queue as the Ready column of a GitHub project**, so the
+  maintainer sees all the work in one place, where the rest of it lives,
+  and steers by dragging cards. (It began as markdown in an issue, which
+  could be read and argued with but not steered directly.)
