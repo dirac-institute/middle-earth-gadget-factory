@@ -4,8 +4,9 @@ A run is one of these kinds (each started by the scheduler, or by hand with
 `factoryctl run-now`):
 
     session       a work session: prioritize, then coding sessions down the
-                  queue, then prioritize again, so the queue the maintainer
-                  sees during the day reflects the night's work
+                  kanban board's Ready column, then prioritize again, so the
+                  board the maintainer sees during the day reflects the
+                  night's work
     prioritize    the prioritization agent only
     login-check   preflight only, posting to Slack only if something needs
                   fixing (so a dead login is found during the day, not at 1 AM)
@@ -32,6 +33,7 @@ import contextlib
 import fcntl
 import fnmatch
 import logging
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -111,18 +113,24 @@ def run(cfg: Config, kind: str = "session", *, item: str | None = None) -> bool:
             if kind == "login-check":
                 return True
             if item:
-                entries = [workqueue.Entry(1, *split_ref(item), "requested by hand")]
-                results = code(ctx, gh, entries, reserve_minutes=0)
-            elif kind == "prioritize":
-                entries = prioritize(ctx, gh, "standalone")
-                results = []
+                # The board isn't needed to code one named item; its card
+                # is moved if the board can be read.
+                project = open_board(ctx, gh, required=False)
+                entries = [workqueue.Entry(*split_ref(item), "requested by hand")]
+                results = code(ctx, gh, project, lambda: entries, reserve_minutes=0)
             else:
-                entries = prioritize(ctx, gh, "opening")
-                reserve = cfg.agents["prioritizer"].time_limit_minutes
-                results = code(ctx, gh, entries, reserve_minutes=reserve)
-                if results:
-                    entries = prioritize(ctx, gh, "closing", results)
-            summarize(ctx, gh, run_id, entries, results)
+                project = open_board(ctx, gh, required=True)
+                if kind == "prioritize":
+                    prioritize(ctx, project, "standalone")
+                    results = []
+                else:
+                    prioritize(ctx, project, "opening")
+                    reserve = cfg.agents["prioritizer"].time_limit_minutes
+                    results = code(ctx, gh, project, board_queue(cfg, project),
+                                   reserve_minutes=reserve)
+                    if results:
+                        prioritize(ctx, project, "closing", results)
+            summarize(ctx, run_id, results)
         except RunAborted as e:
             log.error("run aborted: %s", e)
         except Exception as e:  # noqa: BLE001 -- report anything unexpected, then stop
@@ -236,21 +244,21 @@ def ruleset_problem(gh: GitHub, repo: str) -> str:
 PASS_NOTES = {
     "opening": (
         "This is the **start of a work session**. When you finish, the controller "
-        "gives the queue's items, in your order, to coding agents: one item per "
+        "gives the cards in Ready, top first, to coding agents: one item per "
         "coding session, {max} sessions at most. Then you run again to close the "
         "session."),
     "closing": (
-        "This is the **end of a work session**. The coding sessions that just ran:\n\n"
+        "This is the **end of a work session**. The coding sessions that just ran "
+        "(their result, and the column the controller moved each card to):\n\n"
         "{results}\n\n"
         "Rank again in light of what they did and found, for the next session. The "
-        "maintainer reads your queue during the day, before the next session, and "
+        "maintainer looks at the board during the day, before the next session, and "
         "can steer it then: this is the time to raise any priority calls the "
-        "night's work made necessary (step 3), and to say in the queue file what "
-        "changed since the session started."),
+        "night's work made necessary (step 3)."),
     "standalone": (
         "This run is **outside a work session**: no coding follows until the next "
-        "session, which starts from a fresh ranking. Bring the queue up to date "
-        "with whatever has changed (in particular the maintainer's comments)."),
+        "session, which starts from a fresh ranking. Bring the board up to date "
+        "with whatever has changed (in particular the maintainer's moves and comments)."),
 }
 
 
@@ -263,60 +271,38 @@ def repo_row(repo: Repo) -> str:
     return text.replace("|", "/")
 
 
-def _previous_queue(cfg: Config) -> str:
-    try:
-        return (cfg.state() / "queue.md").read_text()
-    except OSError:
-        return "(none yet)"
+def describe_results(results: list[tuple]) -> str:
+    return "\n".join(f"- {e.ref}: {r}" + (f", moved to {where}" if where else "")
+                     for e, r, where in results) or "- (none)"
 
 
-def prioritize(ctx: agents.RunContext, gh: GitHub, pass_name: str,
-               results: list[tuple] | None = None) -> list[workqueue.Entry]:
+def prioritize(ctx: agents.RunContext, project: board.Project, pass_name: str,
+               results: list[tuple] | None = None) -> None:
+    """One prioritizer pass: it ranks the work and the controller writes it to
+    the board. A board that can't be read skips the pass (reported)."""
     cfg = ctx.cfg
+    view = board_before(ctx, project)
+    if view is None:
+        return
     rows = "\n".join(f"| {r.github} | {repo_row(r)} |" for r in cfg.repos)
     clone = [{"repo": r.github, "dest": f"/work/repos/{r.name}"} for r in cfg.repos]
-    note = PASS_NOTES[pass_name].format(
-        max=cfg.max_coding_sessions,
-        results="\n".join(f"- {e.ref}: {r}" for e, r in results or []) or "- (none)")
-    view = board_before(ctx, gh)
-    board_section = "" if view is None else prompts.fragment(
-        "board", BOARD=board.describe(view.cards, view.statuses),
-        OVERRIDES="\n".join(o.describe() for o in view.overrides) or "(none)",
-        STATUSES=", ".join(view.statuses), SETTABLE=", ".join(view.settable),
-        SIZES=", ".join(view.sizes), BOARD_FILE="/run/factory/out/board.json")
+    note = PASS_NOTES[pass_name].format(max=cfg.max_coding_sessions,
+                                        results=describe_results(results or []))
     prompt = prompts.render(
         cfg, "prioritizer",
         PASS_NOTE=note,
         REPOS_TABLE=rows,
         FACTORY_REPO=cfg.factory_repo or "(not on GitHub yet)",
-        QUEUE_ISSUE=cfg.queue_issue or "(none set up yet)",
-        PREVIOUS_QUEUE=_previous_queue(cfg),
-        OUTPUT_FILE="/run/factory/out/queue.md",
-        MAX_ITEMS=str(max(5, cfg.max_coding_sessions * 2)),
-        BOARD_SECTION=board_section,
+        BOARD=board.describe(view.cards, view.statuses, board.load_notes(cfg.state())),
+        OVERRIDES="\n".join(o.describe() for o in view.overrides) or "(none)",
+        STATUSES=", ".join(view.statuses), SETTABLE=", ".join(view.settable),
+        SIZES=", ".join(view.sizes), BOARD_FILE="/run/factory/out/board.json",
     )
     label = f"prioritizer-{pass_name}"
     outcome = agents.run_in_container(ctx, agents.AGENT_TYPES["prioritizer"], label=label,
                                       prompt=prompt, workdir="/work", clone=clone)
     _check_session(ctx, outcome, f"prioritization agent ({pass_name})")
-
-    queue_file = ctx.run_dir / label / "out" / "queue.md"
-    if not queue_file.exists():
-        raise RunAborted("the prioritization agent wrote no queue")
-    text = queue_file.read_text()
-    shutil.copyfile(queue_file, cfg.state() / "queue.md")
-    entries = workqueue.parse(text)
-    log.info("queue: %s", ", ".join(e.ref for e in entries) or "(empty)")
-
-    if cfg.queue_issue:
-        repo, num = split_ref(cfg.queue_issue)
-        try:
-            gh.set_issue_body(repo, num, text)
-        except GitHubError as e:
-            log.error("couldn't publish the queue: %s", e)
-    if view is not None:
-        board_after(ctx, view, ctx.run_dir / label / "out" / "board.json")
-    return entries
+    board_after(ctx, view, ctx.run_dir / label / "out" / "board.json")
 
 
 def _check_session(ctx: agents.RunContext, outcome: agents.Outcome, who: str) -> None:
@@ -333,22 +319,40 @@ def _check_session(ctx: agents.RunContext, outcome: agents.Outcome, who: str) ->
 
 # ── code ─────────────────────────────────────────────────────────────────────
 
-def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
-         reserve_minutes: int) -> list[tuple]:
-    """Coding sessions down the queue. Returns [(entry, result string)].
+def board_queue(cfg: Config, project: board.Project):
+    """The work queue, read from the board each time it's called: Ready, top first."""
+    return lambda: workqueue.from_board(project.load(), board.load_notes(cfg.state()))
 
-    reserve_minutes is kept free at the end of the run (for the closing
-    prioritization).
+
+def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queue,
+         reserve_minutes: int) -> list[tuple]:
+    """Coding sessions down the queue. Returns [(entry, result, column moved to)].
+
+    queue() returns the entries in order; it is called again before each
+    session (for the board, so the maintainer's latest moves count), and the
+    first entry not tried yet in this run is taken. With a project, each
+    item's card goes to In progress for its session and then to the column
+    its result calls for. reserve_minutes is kept free at the end of the run
+    (for the closing prioritization).
     """
     cfg = ctx.cfg
-    results = []
-    for entry in entries:
+    results, tried = [], set()
+    while True:
         if len(results) >= cfg.max_coding_sessions:
             log.info("session limit (%d) reached", cfg.max_coding_sessions)
             break
         if ctx.minutes_left() - reserve_minutes < cfg.min_minutes_for_session:
             log.info("not enough time left for another coding session")
             break
+        try:
+            entry = next((e for e in queue() if e.ref.lower() not in tried), None)
+        except (GitHubError, board.BoardError) as e:
+            _board_failed(ctx, f"couldn't read the work queue from the kanban board: {e}")
+            break
+        if entry is None:
+            log.info("nothing more in the queue")
+            break
+        tried.add(entry.ref.lower())
         repo = cfg.repo(entry.repo)
         if repo is None or not repo.workable:
             log.info("skipping %s: coding agents can't work on that repo", entry.ref)
@@ -374,6 +378,7 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
             ITEM_TITLE=item.get("title", ""), ITEM_URL=item.get("html_url", ""),
             ITEM_NOTE=entry.note or "(no reason given)")
         log.info("coding session %d: %s (%s, in a %s)", n, entry.ref, kind, repo.workspace)
+        card = start_card(ctx, project, entry)
         coder = agents.AGENT_TYPES["coder"]
         started = _github_time()
         try:
@@ -388,15 +393,16 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
             notify.needs_human(ctx.secrets, f"a sandbox VM failed for {entry.ref}: {e}",
                                f"see {ctx.run_dir}/run.log; try `factoryctl sandbox --repo {repo.name}`",
                                key="sandbox")
-            results.append((entry, "sandbox-failed"))
+            where = finish_card(ctx, gh, project, card, entry, item, "sandbox-failed")
+            results.append((entry, "sandbox-failed", where))
             break
         _check_session(ctx, outcome, f"coding agent ({entry.ref})")
         if repo.github.lower() == cfg.factory_repo.lower():
             check_policy_files(ctx, gh, repo.github, started)
         result = "timeout" if outcome.timed_out else (outcome.result or "no-result")
-        results.append((entry, result))
-        if cfg.project:
-            board.release(cfg.state(), [entry.ref])
+        where = finish_card(ctx, gh, project, card, entry, item, result)
+        results.append((entry, result, where))
+        board.release(cfg.state(), [entry.ref])
         if result in STOP_RESULTS:
             log.info("stopping: session ended %s", result)
             break
@@ -468,6 +474,26 @@ def open_project(cfg: Config, gh: GitHub) -> board.Project:
     return board.Project(gh, cfg.project_owner, cfg.project)
 
 
+def open_board(ctx: agents.RunContext, gh: GitHub, *, required: bool) -> board.Project | None:
+    """The kanban board for this run. If it can't be opened, that's reported;
+    then a run that needs it (it holds the work queue) is aborted, and one
+    that doesn't goes on with None."""
+    cfg = ctx.cfg
+    if not cfg.project and not required:
+        return None
+    try:
+        if not cfg.project:
+            raise board.BoardError("no board is configured ([github] project)")
+        return open_project(cfg, gh)
+    except (GitHubError, board.BoardError) as e:
+        what = f"couldn't open the kanban board: {e}"
+        if not required:
+            _board_failed(ctx, what)
+            return None
+        _board_failed(ctx, what, goes_on=False)
+        raise RunAborted(what) from e
+
+
 def board_sync(cfg: Config) -> None:
     """Scheduled: add new open items to the board. Only logs failures: the
     next prioritizer pass syncs too, and reports a board that stays broken."""
@@ -495,17 +521,13 @@ class BoardView:
     sizes: list[str]
 
 
-def board_before(ctx: agents.RunContext, gh: GitHub) -> BoardView | None:
+def board_before(ctx: agents.RunContext, project: board.Project) -> BoardView | None:
     """Before a prioritizer pass: sync, read the board, find the maintainer's moves.
 
-    None if there is no board, or it can't be read (the pass then goes ahead
-    without it, and leaves the board alone).
+    None if it can't be read (reported; the pass is then skipped).
     """
     cfg = ctx.cfg
-    if not cfg.project:
-        return None
     try:
-        project = open_project(cfg, gh)
         board.sync(project, [r.github for r in cfg.repos])
         cards = project.load()
         overrides = board.update_overrides(cfg.state(), cards)
@@ -524,15 +546,17 @@ def board_after(ctx: agents.RunContext, view: BoardView, wanted_file: Path) -> N
     """After a prioritizer pass: apply its board.json, then snapshot the board."""
     cfg = ctx.cfg
     try:
-        wanted = board.parse_wanted(wanted_file.read_text()) if wanted_file.exists() else []
+        wanted = board.parse_wanted(wanted_file.read_text()) if wanted_file.exists() else None
     except (ValueError, board.BoardError) as e:
         log.error("board: ignoring the prioritizer's board.json: %s", e)
-        wanted = []
-    if not wanted_file.exists():
-        log.warning("board: the prioritizer wrote no board.json; the board keeps its state")
+        wanted = None
+    if wanted is None:
+        log.warning("board: no usable board.json from the prioritizer; the board keeps its state")
+    else:
+        board.save_notes(cfg.state(), wanted)
     try:
         cards = view.project.load()     # as it is now: the prioritizer took a while
-        plan = board.plan(cards, wanted, view.overrides,
+        plan = board.plan(cards, wanted or [], view.overrides,
                           view.project.options(board.STATUS), view.project.options(board.SIZE))
         for why in plan.skipped:
             log.info("board: left alone: %s", why)
@@ -546,27 +570,93 @@ def board_after(ctx: agents.RunContext, view: BoardView, wanted_file: Path) -> N
     notify.resolved(ctx.secrets, BOARD, "The kanban board can be read and written again.")
 
 
-def _board_failed(ctx: agents.RunContext, what: str) -> None:
+def start_card(ctx: agents.RunContext, project: board.Project | None,
+               entry: workqueue.Entry) -> board.Card | None:
+    """Move the entry's card to In progress as its coding session starts.
+    Returns the card, or None if there's no card to move (or no board)."""
+    if project is None:
+        return None
+    try:
+        card = next((c for c in project.load() if c.ref.lower() == entry.ref.lower()), None)
+        if card is None or not card.open or card.status.lower() in board.LOCKED:
+            log.info("board: %s has no card the factory may move", entry.ref)
+            return None
+        name = project.options(board.STATUS)[board.IN_PROGRESS.lower()]
+        project.set(card.id, board.STATUS, name)
+        board.record_move(ctx.cfg.state(), card, name)
+        log.info("board: %s moved to %s", entry.ref, name)
+        return card
+    except (GitHubError, board.BoardError, KeyError) as e:
+        _board_failed(ctx, f"couldn't move {entry.ref} to In progress: {e}")
+        return None
+
+
+def finish_card(ctx: agents.RunContext, gh: GitHub, project: board.Project | None,
+                card: board.Card | None, entry: workqueue.Entry, item: dict,
+                result: str) -> str:
+    """After a coding session: move its card on by the result, and say so on
+    the item (the run's record of the session). Returns the column it was
+    moved to, or "" if it wasn't moved."""
+    where, moved = "", ""
+    if card is not None:
+        try:
+            live = next((c for c in project.load() if c.id == card.id), None)
+            in_progress = project.options(board.STATUS)[board.IN_PROGRESS.lower()]
+            if live is None or not live.open or live.status != in_progress:
+                # Closed, or moved by the maintainer during the session: leave it.
+                where = f"left in {live.status}" if live and live.open else ""
+            else:
+                labels, has_pr = item_labels(gh, entry, item)
+                target = board.result_column(result, labels, has_pr)
+                moved = project.options(board.STATUS)[target.lower()]
+                project.set(card.id, board.STATUS, moved)
+                board.record_move(ctx.cfg.state(), card, moved)
+                where = f"moved to {moved}"
+            log.info("board: %s %s", entry.ref, where or "is closed")
+        except (GitHubError, board.BoardError, KeyError) as e:
+            _board_failed(ctx, f"couldn't move {entry.ref} on after its session: {e}")
+    text = (f"🤖 **Factory controller**\n\nA coding session on this "
+            f"(run `{ctx.run_dir.name}`) ended **{result}**.")
+    if where:
+        text += f" Its card was {where} on the board."
+    try:
+        gh.comment(entry.repo, entry.number, text)
+    except GitHubError as e:
+        log.error("couldn't comment on %s: %s", entry.ref, e)
+    return moved
+
+
+def item_labels(gh: GitHub, entry: workqueue.Entry, item: dict) -> tuple[set[str], bool]:
+    """The lower-case labels on an item and on the open PRs that refer to it
+    ("Closes #N", "Part of #N"), and whether it has such a PR (or is one)."""
+    labels = {lb["name"].lower() for lb in item.get("labels", [])}
+    if "pull_request" in item:
+        return labels, True
+    # "#N" on its own (not other/repo#N), or this repo's full reference or URL.
+    short = re.compile(rf"(?<![\w/])#{entry.number}\b")
+    full = re.compile(rf"{re.escape(entry.repo)}(?:#|/issues/){entry.number}\b", re.IGNORECASE)
+    prs = [pr for pr in gh.open_pulls(entry.repo)
+           if short.search(pr.get("body") or "") or full.search(pr.get("body") or "")]
+    for pr in prs:
+        labels |= {lb["name"].lower() for lb in pr.get("labels", [])}
+    return labels, bool(prs)
+
+
+def _board_failed(ctx: agents.RunContext, what: str, goes_on: bool = True) -> None:
     log.error("%s", what)
-    notify.needs_human(ctx.secrets, what + "; the run goes on without it",
+    notify.needs_human(ctx.secrets, what + ("; the run goes on without it" if goes_on else ""),
                        "check the GitHub token still has organization Projects: Read and write, "
                        "and `[github] project` in config/factory.toml", key=BOARD)
 
 
 # ── summarize ────────────────────────────────────────────────────────────────
 
-def summarize(ctx: agents.RunContext, gh: GitHub, run_id: str,
-              entries: list[workqueue.Entry], results: list[tuple]) -> None:
-    lines = [f"Factory run {run_id}: {len(entries)} queued, {len(results)} coding session(s)."]
-    for entry, result in results:
-        lines.append(f"- {entry.ref}: {result}")
+def summarize(ctx: agents.RunContext, run_id: str, results: list[tuple]) -> None:
+    """The run in a few lines, to Slack. (Each item worked also got a comment.)"""
+    lines = [f"Factory run {run_id}: {len(results)} coding session(s)."]
+    if results:
+        lines.append(describe_results(results))
     text = "\n".join(lines)
     log.info("%s", text)
-    if ctx.cfg.queue_issue:
-        repo, num = split_ref(ctx.cfg.queue_issue)
-        try:
-            gh.comment(repo, num, "🤖 **Factory controller**\n\n" + text)
-        except GitHubError as e:
-            log.error("couldn't post the run summary: %s", e)
     if ctx.cfg.post_run_summary:
         notify.post(ctx.secrets, text)

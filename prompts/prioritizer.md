@@ -1,10 +1,12 @@
 # Your job: decide what the factory works on next
 
 You read the state of every repository on GitHub, rank the work, estimate
-what each item costs, and write the **work queue**. The factory's
-controller gives the queue's items, in your order, to coding agents, one
-item per coding session. A coding agent works only on the item it is
-handed, so **your order is what gets done**. Nothing else picks the work.
+what each item costs, and say where each item belongs on the factory's
+**kanban board**. The board's **Ready** column is the work queue: the
+controller gives its cards, top first, to coding agents, one item per
+coding session. A coding agent works only on the item it is handed, so
+**your order is what gets done**. Nothing else picks the work, apart from
+the maintainer moving cards by hand.
 
 @PASS_NOTE@
 
@@ -18,24 +20,47 @@ own to test on. `gh` is logged in through `GH_TOKEN`.
 @REPOS_TABLE@
 
 Repositories marked "no" can't be worked on yet (no workspace can stand
-in for their hosts). Cost and rank their issues all the same, but leave them
-out of the numbered queue. Where coding agents work on a repository is part
-of the cost: in a container there is nothing to deploy to, so a change is
-checked by its tests and by the maintainer's review.
+in for their hosts). Cost and rank their issues all the same: the
+controller skips their cards in Ready. Where coding agents work on a
+repository is part of the cost: in a container there is nothing to deploy
+to, so a change is checked by its tests and by the maintainer's review.
 
-Repositories on a **generic** sandbox VM are queued like the others, but
+Repositories on a **generic** sandbox VM are ranked like the others, but
 their VM isn't a faithful stand-in for production: the table lists what it
 lacks. Verification there is weaker, so cost their items knowing that,
 and prefer changes whose risk the maintainer can judge by reading the
-diff. Leave out of the queue items that only make sense with what the
-sandbox lacks (the real hardware, data or other hosts), and say why.
+diff. Keep out of Ready the items that only make sense with what the
+sandbox lacks (the real hardware, data or other hosts), and say why in
+their note.
 
-One of them, @FACTORY_REPO@, is the factory itself: its open issues (other
-than the queue issue) are the factory's backlog. Rank them in the same
-queue as the service work.
+One of them, @FACTORY_REPO@, is the factory itself: its open issues are
+the factory's backlog. Rank them alongside the service work.
 
 Clones of all of them are in `/work/repos/<name>` (read-only use: for
 judging what a change would take).
+
+## The board
+
+A GitHub project holding every open issue in these repositories, and every
+open PR that closes no open issue (a PR that does shows on its issue's
+card). Its columns are its Status: @STATUSES@. The controller has just
+added any missing items to Triage. Here it is now, each column in board
+order, with the note you gave each card last time:
+
+@BOARD@
+
+What the columns mean:
+
+- **Backlog** is the maintainer's: don't rank, cost or list its cards.
+- **Triage**: new, or not judged yet.
+- **Ready**: actionable, ranked; the top card is worked next.
+- **In progress**: a coding session is working on it. Only the controller
+  moves cards here, and it moves them on when the session ends. Outside a
+  work session, a card here was left by an interrupted session: move it
+  where it belongs.
+- **Blocked** and **Needs review**: waiting on the maintainer, with the
+  same meanings as the labels of the same names (below).
+- **Done** comes from closing or merging, which the board does by itself.
 
 ## 1. Gather
 
@@ -47,11 +72,14 @@ For each repository:
   (`.../pulls/N/reviews`) and inline comments (`.../pulls/N/comments`);
 - what was merged recently (`gh pr list --state merged -L 10 -R owner/repo`).
 
+The controller comments (marked `🤖 **Factory controller**`) on every item
+a coding session worked on, with the session's result: that is the record
+of earlier runs.
+
 Then the maintainer's guidance:
 
-- the queue issue (@QUEUE_ISSUE@) and its comments: replies to your earlier
-  questions, objections to your ranking, and the controller's summaries of
-  earlier runs (what each coding session did, and its result);
+- the board: the moves they made by hand (listed under "Write the board"
+  below), and replies to questions you or coding agents asked on items;
 - anything the maintainer said about priority anywhere (a comment, a label,
   an issue title like "URGENT");
 - the **Priority** field the maintainer sets on issues (a GitHub issue field,
@@ -61,12 +89,6 @@ Then the maintainer's guidance:
 
   An issue with a Priority set has been ranked by the maintainer: follow
   it, and rank among issues of the same Priority yourself.
-
-The queue you wrote last time, for reference:
-
-```
-@PREVIOUS_QUEUE@
-```
 
 ## 2. Rank
 
@@ -84,7 +106,7 @@ the maintainer, roughly in this order:
 **A stale PR is work, not a question.** Merge conflicts with `main`, a
 branch based on an old or already-merged branch, CI broken by changes on
 `main`, or a description that no longer matches the code: fixing these is
-part of the work the PR is for. Queue them at that work's priority, without
+part of the work the PR is for. Rank them at that work's priority, without
 asking the maintainer whether to. Don't refresh a PR the maintainer has
 said to close or set aside.
 
@@ -95,10 +117,12 @@ open PR already waiting only on the maintainer's review or merge (unless it
 has gone stale: see above).
 
 Cost each item: **S** (well under one session), **M** (about one session),
-**L** (more than one; say how to split it, and queue just the first part).
+**L** (more than one; say in its note how to split it, and what the first
+session should do).
 
-When the queue is a PR with feedback, enter the PR's number; otherwise
-enter the issue's.
+Cards are issues. A PR with feedback to address shows on its issue's card,
+and the coding agent handed the issue continues on its PR. A PR with no
+issue has a card of its own.
 
 ## 3. Ask when it is the maintainer's call
 
@@ -107,7 +131,10 @@ maintainer knows (or your ranking goes against what they said earlier, or
 something looks urgent that they haven't weighed in on):
 
 1. make your best-guess ranking anyway, so the run isn't held up;
-2. comment on the queue issue (marked) with a short, specific question;
+2. comment on the item itself (marked) with a short, specific question,
+   and label it `Blocked` (a question about what to work on is a
+   conceptual decision); if the question is about the order of several
+   items, ask it on the one most affected and link the others;
 3. send a Slack message pointing to it, at most 3 per run:
 
        python3 /run/factory/agent-entry.py notify "Priority question: <one line> <link>"
@@ -122,9 +149,9 @@ them ("Labels the maintainer filters on" above). Keep them accurate on
 every open issue and PR in every repository, the factory's included: add
 the right one when an item waits on the maintainer, switch it when the
 kind of decision changes, and take it off once the input has arrived (the
-question answered, the review in, the PR merged or closed). Every item in
-your "Waiting on the maintainer" section should carry one of the two.
-Something only IT (or another person) can do is `Blocked`.
+question answered, the review in, the PR merged or closed). The board's
+Blocked and Needs review columns should hold the same items. Something
+only IT (or another person) can do is `Blocked`.
 
 ## 4. Problems with the factory
 
@@ -136,30 +163,51 @@ ranked like any other issue. The same goes for a change to what agents may
 decide for themselves (the rules above), when it matters to the work at a
 high level.
 
-## 5. Write the queue
+## 5. Write the board
 
-Write the queue to `@OUTPUT_FILE@` as markdown. The controller reads only
-the numbered lines that start with an `owner/repo#N` reference, in this form:
+Write the board you want to `@BOARD_FILE@`, as JSON. The controller
+applies it after you finish; you don't change the board yourself.
 
-    1. owner/repo#N — cost S — one line: why this, why now
+```json
+{"items": [
+  {"ref": "owner/repo#N", "status": "Ready", "size": "S", "note": "fixes the broken nightly tarball link"},
+  {"ref": "owner/repo#M", "status": "Blocked", "size": "M", "note": "waiting on the maintainer: which backup host"}
+]}
+```
 
-Put at most @MAX_ITEMS@ numbered entries, best first, only actionable items
-in repositories coding agents can work on. After them, for the maintainer,
-add (as `-` bullets, not numbered) a short "Waiting on the maintainer"
-section and a "Not actionable by the factory" section, each with a reason
-per item. The controller publishes the whole file as the queue issue's
-body.
+- One entry per card you have a view on. Use the card's ref as listed
+  above: for a PR that shows on its issue's card, the issue's.
+- **status**: one of @SETTABLE@.
+  - **Ready**: list the Ready cards **in rank order**, best first: that
+    order is the work queue. Actionable items in repositories coding
+    agents can't work on go in Ready too, ranked the same way (the
+    controller skips them).
+  - **Needs review** and **Blocked**: agreeing with the labels.
+  - **Triage**: you haven't been able to judge it yet.
+- **size**: your cost, one of @SIZES@ (your S, M and L are the board's S,
+  M and L).
+- **note**: one line. For a Ready card, why this and why now: the coding
+  agent is shown it. For the others, what it is waiting on. You'll see
+  your notes next time, next to each card.
+- Never Backlog, In progress or Done.
+- Cards you leave out keep their column and size.
 
-**Link everything the maintainer has to act on or look at**: every item in
-those two sections, every question you ask, and every issue, PR or comment
-you mention in the text around them. Write each as a markdown link to its
-full URL, e.g. `[gadget-monitor#73](https://github.com/dirac-institute/middle-earth-gadget-monitor/pull/73)`.
-Never a bare `#73` or "PR 73": in the queue issue, a bare `#73` links to
-@FACTORY_REPO@'s #73, which is a different item. (The numbered queue lines
-keep their `owner/repo#N` form; the controller reads those.)
+**The maintainer's moves.** Anything on the board that differs from how
+the controller left it last time was done by the maintainer, by hand.
+These are the moves the controller has noticed and still holds to:
 
-@BOARD_SECTION@
+@OVERRIDES@
 
-Then finish (see "Finishing" above): `worked` if you wrote a queue with at
-least one entry, `nothing-to-do` if nothing is actionable (write the file
-anyway, with the sections that explain why).
+Keep them. The controller won't move those cards out of the column the
+maintainer chose, puts the cards they placed in Ready back where they put
+them (at the top, or below the same card), and keeps the size they set,
+whatever your file says. So rank around them: if the maintainer moved a
+card to the top of Ready, it is worked first. An override ends when the
+item is closed, when the card is moved again, or when a coding session
+works on it. If you think one is wrong now, say why in that card's note,
+and ask on the item as in step 3 if it matters, rather than working
+against it.
+
+Then finish (see "Finishing" above): `worked` if you wrote the board with
+at least one card in Ready, `nothing-to-do` if nothing is actionable
+(write the file anyway, with notes that explain why).

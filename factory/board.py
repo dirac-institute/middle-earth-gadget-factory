@@ -1,15 +1,16 @@
 """The kanban board: a GitHub project (Projects v2) showing all the factory's work.
 
-Part 1 of the board (factory issue #31): the board is a *view*. The
-controller still takes its work from queue.md; the board shows the same
-ranking, and the maintainer can steer by moving cards.
+The board is the source of truth for what the factory works on (factory
+issues #31 and #32): coding sessions take the top of Ready, in order, and
+the maintainer steers by moving cards.
 
 Columns are the project's Status field:
 
     Backlog   the maintainer's: the factory never moves cards into or out of it
     Triage    open items not ranked yet (where new cards go)
     Ready     ranked: the order of the cards is the ranking
-    In progress, Blocked, Needs review
+    In progress   a coding session is working on it (the controller's alone)
+    Blocked, Needs review   waiting on the maintainer, as the labels of the same names
     Done      reached only by closing or merging (the project's own workflows);
               the factory never sets it, because the "Auto-close issue"
               workflow would then close the issue
@@ -25,6 +26,10 @@ Who writes what:
 - The prioritizer writes board.json: the status and size it wants for each
   card, Ready cards in rank order. plan() and apply() turn that into GraphQL
   mutations.
+- The controller moves a card to In progress when a coding session starts
+  on it, and to the column its result calls for when it ends
+  (result_column()). It records those moves in the snapshot (record_move()),
+  so they aren't taken for the maintainer's.
 - The maintainer moves cards by hand. Everything is written as their account,
   so GitHub can't tell who moved a card; instead the controller saves the
   board as it left it (the snapshot), and anything different next time is
@@ -49,17 +54,17 @@ from .github import GitHub, GitHubError
 log = logging.getLogger(__name__)
 
 STATUS, SIZE = "Status", "Size"
-TRIAGE, READY = "Triage", "Ready"
+TRIAGE, READY, IN_PROGRESS = "Triage", "Ready", "In progress"
+BLOCKED, NEEDS_REVIEW = "Blocked", "Needs review"
 # Columns the factory never moves a card into or out of.
 LOCKED = {"backlog", "done"}
-# Columns the prioritizer may put a card in.
-SETTABLE = {"triage", "ready", "in progress", "blocked", "needs review"}
-# Moves into these aren't taken as the maintainer's: the project's "Pull
-# request linked to issue" workflow moves cards to In progress by itself.
-NOT_OVERRIDES = {"in progress"}
+# Columns the prioritizer may put a card in. Not In progress: that means a
+# coding session is running on it, and only the controller sets it.
+SETTABLE = {"triage", "ready", "blocked", "needs review"}
 
 SNAPSHOT = "board-snapshot.json"
 OVERRIDES = "board-overrides.json"
+NOTES = "board-notes.json"      # the prioritizer's one-line note per card, from its last pass
 
 
 class BoardError(Exception):
@@ -321,8 +326,7 @@ def detect(cards: list[Card], snap: dict | None, now: str) -> list[Override]:
     """The differences between the live board and the factory's last snapshot.
 
     A card the factory hasn't seen before (added since by the sync, or by
-    hand) counts only if it isn't in Triage, where new cards go. Moves into
-    NOT_OVERRIDES columns don't count.
+    hand) counts only if it isn't in Triage, where new cards go.
     """
     if snap is None:
         return []           # nothing to compare with: the first pass
@@ -336,7 +340,7 @@ def detect(cards: list[Card], snap: dict | None, now: str) -> list[Override]:
             continue
         before = snap["cards"].get(c.id)
         moved = c.status.lower() != TRIAGE.lower() if before is None else c.status != before["status"]
-        if moved and c.status and c.status.lower() not in NOT_OVERRIDES:
+        if moved and c.status:
             get(c).status = c.status
         if before is None:
             continue
@@ -402,12 +406,40 @@ def release(state_dir: Path, refs: list[str]) -> None:
     _write(state_dir / OVERRIDES, [asdict(o) for o in left])
 
 
+def record_move(state_dir: Path, card: Card, status: str) -> None:
+    """The controller moved a card (In progress and back out, around a coding
+    session): note it in the snapshot, so the next pass doesn't take the move
+    for the maintainer's. Only that card is touched: anything else that
+    changed since the snapshot is still found."""
+    snap = _read(state_dir / SNAPSHOT)
+    if snap is None or card.id not in snap["cards"]:
+        return
+    snap["cards"][card.id]["status"] = status
+    snap["ready"] = [i for i in snap["ready"] if i != card.id]
+    if status.lower() == READY.lower():
+        # Its place among the Ready cards follows the board's order.
+        rank = {i: n for n, i in enumerate(snap["order"])}
+        snap["ready"] = sorted(snap["ready"] + [card.id], key=lambda i: rank.get(i, len(rank)))
+    _write(state_dir / SNAPSHOT, snap)
+
+
 def load_overrides(state_dir: Path) -> list[Override]:
     return [Override(**o) for o in _read(state_dir / OVERRIDES) or []]
 
 
 def save_snapshot(state_dir: Path, cards: list[Card]) -> None:
     _write(state_dir / SNAPSHOT, snapshot(cards))
+
+
+def save_notes(state_dir: Path, wanted: list[dict]) -> None:
+    """Keep the notes from the prioritizer's latest board.json: {ref: note}."""
+    _write(state_dir / NOTES, {w["ref"].lower(): str(w["note"]).strip()
+                               for w in wanted if w.get("note")})
+
+
+def load_notes(state_dir: Path) -> dict[str, str]:
+    """{lower-case ref: note}; empty if there are none yet."""
+    return _read(state_dir / NOTES) or {}
 
 
 def _read(path: Path):
@@ -433,7 +465,8 @@ class Plan:
 
 
 def parse_wanted(text: str) -> list[dict]:
-    """board.json: {"items": [{"ref": "owner/repo#N", "status": "Ready", "size": "S"}, ...]}."""
+    """board.json: {"items": [{"ref": "owner/repo#N", "status": "Ready", "size": "S",
+    "note": "why"}, ...]}."""
     data = json.loads(text)
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -527,15 +560,46 @@ def apply(project, cards: list[Card], p: Plan) -> int:
     return calls
 
 
+# ── after a coding session ───────────────────────────────────────────────────
+
+def result_column(result: str, labels: set[str], has_pr: bool) -> str:
+    """The column a card goes to when a coding session on it ends.
+
+    result is the session's FACTORY_RESULT (or "timeout", "no-result",
+    "sandbox-failed"); labels are the lower-case labels on the item and on
+    its open PRs; has_pr says whether it has an open PR (or is one).
+    """
+    if result in ("worked", "needs-input", "nothing-to-do"):
+        # The coder labels what waits on the maintainer: Blocked for a
+        # major decision, Needs Review for review or an implementation question.
+        if "blocked" in labels:
+            return BLOCKED
+        if "needs review" in labels or (result == "worked" and has_pr):
+            return NEEDS_REVIEW
+        if result == "needs-input":
+            return BLOCKED          # a question was asked, but not labelled
+        if result == "nothing-to-do":
+            return TRIAGE           # for the prioritizer to judge again
+    # worked without a PR (more to do), or the session failed (blocked,
+    # timeout, ...): back to Ready, where the prioritizer re-ranks it.
+    return READY
+
+
 # ── for the prioritizer's prompt ─────────────────────────────────────────────
 
-def describe(cards: list[Card], statuses: list[str]) -> str:
-    """The board as markdown: each column's cards, in board order."""
+def describe(cards: list[Card], statuses: list[str], notes: dict[str, str] | None = None) -> str:
+    """The board as markdown: each column's cards, in board order, with the
+    prioritizer's notes from last time."""
+    notes = notes or {}
     lines = []
     for status in statuses:
         column = [c for c in cards if c.open and c.status == status]
         lines.append(f"**{status}** ({len(column)})" + (" (top = rank 1)" if status == READY else ""))
-        lines += [f"- {c.ref}" + (f" (size {c.size})" if c.size else "") for c in column]
+        for c in column:
+            line = f"- {c.ref}" + (f" (size {c.size})" if c.size else "")
+            if notes.get(c.ref.lower()):
+                line += f": {notes[c.ref.lower()]}"
+            lines.append(line)
         lines.append("")
     loose = [c for c in cards if c.open and c.status not in statuses]
     if loose:
