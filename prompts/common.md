@@ -73,16 +73,16 @@ attention it needs. An item has at most one of them.
 On the board these are the columns either side of In progress: Blocked
 comes before the work, Needs review after it.
 
-**Waiting on other work is neither.** When an item can't start until
-another issue is done, record that with GitHub's issue dependencies (the
-item is "blocked by" the other), not a label: it isn't the maintainer's to
-act on. Such an item stays in Triage until its blockers close. To record
-one (node IDs from `gh api repos/OWNER/REPO/issues/N --jq .node_id`):
+**Waiting on other work is neither.** When an item depends on another
+issue, record that with GitHub's issue dependencies (the item is "blocked
+by" the other), not a label: it isn't the maintainer's to act on. It is
+information for judging the work, not a rule that stops it: work can often
+start before its dependency is fully done (stacked on a nearly finished
+PR, say). To record one, or remove one that turns out to be wrong (node
+IDs from `gh api repos/OWNER/REPO/issues/N --jq .node_id`):
 
     gh api graphql -f query='mutation($i:ID!,$b:ID!){addBlockedBy(input:{issueId:$i,blockingIssueId:$b}){clientMutationId}}' -f i=ITEM_NODE_ID -f b=BLOCKER_NODE_ID
-
-The controller won't start a coding session on an item with an open
-blocker.
+    (removeBlockedBy, the same way, to remove one)
 
 Neither applies when the next step is the factory's, or nobody's. If a
 repository lacks one, create it: `gh label create "Needs Review" --color

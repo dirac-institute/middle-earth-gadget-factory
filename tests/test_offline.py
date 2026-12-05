@@ -65,7 +65,7 @@ class TestPieces(Base):
         p = prompts.render(self.cfg, "coder", REPO="o/r", REPO_NAME="r", ITEM_REF="o/r#1",
                            WORKSPACE=prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h"),
                            ITEM_NUMBER="1", ITEM_KIND="issue", ITEM_TITLE="@NOT_A_PLACEHOLDER@",
-                           ITEM_URL="u", ITEM_NOTE="n")
+                           ITEM_URL="u", ITEM_NOTE="n", ITEM_BLOCKERS="none")
         self.assertIn(text, p)
         self.assertIn("@NOT_A_PLACEHOLDER@", p)
 
@@ -990,23 +990,22 @@ class TestDependencies(Base):
         with mock.patch.object(GitHub, "graphql", return_value=reply):
             self.assertEqual(gh.open_blockers("o/f", 13), ["o/f#6"])
 
-    def test_blocked_item_is_skipped(self):
-        entries = [workqueue.Entry("dirac-institute/middle-earth-ztf", 12, "first"),
-                   workqueue.Entry("dirac-institute/middle-earth-ztf", 13, "second")]
+    def test_blocked_item_is_worked_and_the_coder_told(self):
+        """Blocked-by links inform the coder; the prioritizer decides."""
+        entries = [workqueue.Entry("dirac-institute/middle-earth-ztf", 12, "stack on o/f#6's PR")]
         gh = mock.MagicMock()
         gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
-        gh.open_blockers.side_effect = lambda repo, n: ["o/f#6"] if n == 12 else []
+        gh.open_blockers.return_value = ["o/f#6"]
         ctx = cycle.new_context(self.cfg, self.cfg.state("runs", "t"))
         ctx.unprotected = set()
-        worked = []
+        prompts_seen = []
 
         def sandbox(ctx, agent, *, label, prompt, repo, extra_env=None):
-            worked.append(prompt)
+            prompts_seen.append(prompt)
             return agents.Outcome(SessionResult(True, "FACTORY_RESULT: worked", False), "worked",
                                   ctx.run_dir / f"{label}.jsonl")
-        self.cfg.max_coding_sessions = 2
+        self.cfg.max_coding_sessions = 1
         with mock.patch("factory.agents.run_in_sandbox", sandbox):
             results = cycle.code(ctx, gh, None, lambda: entries, reserve_minutes=0)
-        self.assertEqual([e.number for e, *_ in results], [13])
-        self.assertEqual(len(worked), 1)
-
+        self.assertEqual([e.number for e, *_ in results], [12])
+        self.assertIn("**o/f#6**", prompts_seen[0])
