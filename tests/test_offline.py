@@ -35,6 +35,7 @@ def protected_github(unprotected=(), bypass="never"):
     full = [{"type": t, "ruleset_id": 7} for t in cycle.REQUIRED_RULES]
     gh.branch_rules.side_effect = lambda repo, branch: [] if repo in unprotected else full
     gh.ruleset.return_value = {"id": 7, "current_user_can_bypass": bypass}
+    gh.open_blockers.return_value = []           # no issue waits on other work
     return gh
 
 
@@ -975,3 +976,37 @@ class TestBoardSync(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDependencies(Base):
+    """A Ready card whose issue is blocked by open work isn't started."""
+
+    def test_open_blockers_are_listed(self):
+        from factory.github import GitHub
+        gh = GitHub("t")
+        reply = {"repository": {"issue": {"blockedBy": {"nodes": [
+            {"number": 6, "state": "OPEN", "repository": {"nameWithOwner": "o/f"}},
+            {"number": 4, "state": "CLOSED", "repository": {"nameWithOwner": "o/f"}}]}}}}
+        with mock.patch.object(GitHub, "graphql", return_value=reply):
+            self.assertEqual(gh.open_blockers("o/f", 13), ["o/f#6"])
+
+    def test_blocked_item_is_skipped(self):
+        entries = [workqueue.Entry("dirac-institute/middle-earth-ztf", 12, "first"),
+                   workqueue.Entry("dirac-institute/middle-earth-ztf", 13, "second")]
+        gh = mock.MagicMock()
+        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
+        gh.open_blockers.side_effect = lambda repo, n: ["o/f#6"] if n == 12 else []
+        ctx = cycle.new_context(self.cfg, self.cfg.state("runs", "t"))
+        ctx.unprotected = set()
+        worked = []
+
+        def sandbox(ctx, agent, *, label, prompt, repo, extra_env=None):
+            worked.append(prompt)
+            return agents.Outcome(SessionResult(True, "FACTORY_RESULT: worked", False), "worked",
+                                  ctx.run_dir / f"{label}.jsonl")
+        self.cfg.max_coding_sessions = 2
+        with mock.patch("factory.agents.run_in_sandbox", sandbox):
+            results = cycle.code(ctx, gh, None, lambda: entries, reserve_minutes=0)
+        self.assertEqual([e.number for e, *_ in results], [13])
+        self.assertEqual(len(worked), 1)
+

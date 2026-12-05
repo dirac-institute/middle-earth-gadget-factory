@@ -29,6 +29,10 @@ hand them out in later sessions.
   one, stop and report that. Otherwise make the change on a new branch,
   `factory/@ITEM_NUMBER@-<short-slug>`, from `origin/main`. Partial progress is
   fine: do the part you can, and say what is left.
+- **If it depends on other work** that isn't done yet (another issue has to
+  land first), record the dependency ("Waiting on other work" above),
+  comment on the item saying what it waits for, and finish with
+  `nothing-to-do`: its card goes back to Triage until the blocker closes.
 - **If it is unclear** in a way that stops you, ask specific questions on it
   (one marked comment; never repeat an unanswered question), label the
   item `Blocked` or `Needs Review` by the kind of question ("Labels the

@@ -368,6 +368,17 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
         if item.get("state") != "open":
             log.info("skipping %s: it's %s", entry.ref, item.get("state"))
             continue
+        if "pull_request" not in item:
+            try:
+                blockers = gh.open_blockers(entry.repo, entry.number)
+            except GitHubError as e:
+                log.warning("couldn't read %s's dependencies (%s); working on it anyway",
+                            entry.ref, e)
+                blockers = []
+            if blockers:
+                # Waiting on other work: the prioritizer puts it back in Triage.
+                log.info("skipping %s: blocked by open %s", entry.ref, ", ".join(blockers))
+                continue
 
         n = len(results) + 1
         kind = "pull request" if "pull_request" in item else "issue"

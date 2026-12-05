@@ -59,6 +59,19 @@ class GitHub:
         """An issue or PR. PRs have a "pull_request" key; both have "state"."""
         return self._call("GET", f"/repos/{repo}/issues/{number}")
 
+    def open_blockers(self, repo: str, number: int) -> list[str]:
+        """owner/repo#N of the open issues this issue is "blocked by" (GitHub's
+        issue dependencies). Empty for a PR, or an issue with none."""
+        owner, name = repo.split("/")
+        data = self.graphql(
+            """query($o: String!, $n: String!, $i: Int!) { repository(owner: $o, name: $n) {
+                 issue(number: $i) { blockedBy(first: 50) {
+                   nodes { number state repository { nameWithOwner } } } } } }""",
+            {"o": owner, "n": name, "i": number})
+        issue = (data.get("repository") or {}).get("issue") or {}
+        return [f"{b['repository']['nameWithOwner']}#{b['number']}"
+                for b in (issue.get("blockedBy") or {}).get("nodes", []) if b["state"] == "OPEN"]
+
     def set_issue_body(self, repo: str, number: int, body: str) -> None:
         self._call("PATCH", f"/repos/{repo}/issues/{number}", {"body": body})
 

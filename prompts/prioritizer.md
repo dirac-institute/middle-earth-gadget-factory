@@ -51,7 +51,9 @@ order, with the note you gave each card last time:
 What the columns mean:
 
 - **Backlog** is the maintainer's: don't rank, cost or list its cards.
-- **Triage**: new, or not judged yet.
+- **Triage**: new, not judged yet, or waiting on other work (its open
+  "blocked by" issues are listed on the item; see "Waiting on other work"
+  above).
 - **Ready**: actionable, ranked; the top card is worked next.
 - **In progress**: a coding session is working on it. Only the controller
   moves cards here, and it moves them on when the session ends. Outside a
@@ -190,7 +192,11 @@ applies it after you finish; you don't change the board yourself.
     agents can't work on go in Ready too, ranked the same way (the
     controller skips them).
   - **Needs review** and **Blocked**: agreeing with the labels.
-  - **Triage**: you haven't been able to judge it yet.
+  - **Triage**: you haven't been able to judge it yet, or it waits on other
+    work: record the dependency as "blocked by" if it isn't already, and
+    say in the note what it waits for. When its blockers have all closed,
+    rank it like anything else. Never put an item with an open blocker in
+    Ready: the controller skips it.
 - **size**: your cost, one of @SIZES@ (your S, M and L are the board's S,
   M and L).
 - **note**: one line. For a Ready card, why this and why now: the coding
