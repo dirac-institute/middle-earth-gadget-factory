@@ -26,6 +26,19 @@ RUN dnf install -y epel-release \
         podman fuse-overlayfs git procps-ng \
  && dnf clean all
 
+# Python packages the controller needs that Rocky doesn't package:
+#   slack_bolt  Slack's library for apps; the controller's Slack daemon
+#               (factory/slack.py) uses it to take commands in Slack over
+#               "Socket Mode" (a websocket the controller opens to Slack,
+#               so nothing on the host has to accept connections).
+#   slack_sdk   the lower-level Slack client slack_bolt is built on.
+# The versions are pinned, so an update is a reviewed change like any other.
+# pip installs them for the system python3; --no-cache-dir keeps pip's
+# download cache out of the image.
+RUN dnf install -y python3-pip \
+ && dnf clean all \
+ && pip3 install --no-cache-dir slack_bolt==1.31.0 slack_sdk==3.49.0
+
 # Settings for running podman inside this container. Comments are in the files.
 COPY images/controller/containers.conf /etc/containers/containers.conf
 COPY images/controller/storage.conf /etc/containers/storage.conf

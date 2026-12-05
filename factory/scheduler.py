@@ -10,6 +10,11 @@ still within start_window_minutes.
 
 Between runs, every board_sync_minutes, it also syncs the kanban board
 (cycle.board_sync: no agent, just GitHub API calls).
+
+If the Slack app's tokens are in the secrets directory, it also starts the
+Slack daemon (slack.py), and between scheduled runs it runs what was asked
+for in Slack, one request at a time, under the same run lock. A request
+that comes in while a run is going waits for it to finish.
 """
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ import logging
 import time
 from datetime import datetime, timedelta
 
-from . import cycle
+from . import cycle, runstate, slack
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -45,6 +50,20 @@ def due(cfg: Config, now: datetime, last: dict[str, str]) -> tuple[str, str] | N
     return None
 
 
+def serve_requests(cfg: Config, daemon: slack.Daemon) -> None:
+    """Run each request queued from Slack, answering in its thread."""
+    while (req := daemon.next_request()) is not None:
+        kind, name = slack.REQUESTS[req.kind]
+        log.info("starting a %s asked for in Slack by %s", name, req.user)
+        daemon.reply(req, f"Starting the {name}.")
+        if not cycle.run(cfg, kind):
+            daemon.reply(req, f"Couldn't start the {name}: something else holds the run lock "
+                              "(a run started by hand?). Ask again later.")
+            continue
+        last = runstate.last(cfg) or {}
+        daemon.reply(req, f"The {name} is done. {last.get('outcome', '')}".strip())
+
+
 def main(cfg: Config) -> None:
     state_file = cfg.state() / "scheduler.json"
     try:
@@ -54,6 +73,7 @@ def main(cfg: Config) -> None:
     for kind in cycle.KINDS:
         log.info("scheduler: %s at %s (local time)", kind,
                  ", ".join(cfg.schedule_times.get(kind, [])) or "never")
+    daemon = slack.start(cfg)
     next_sync = 0.0
     while True:
         found = due(cfg, datetime.now(), last)
@@ -67,4 +87,8 @@ def main(cfg: Config) -> None:
         if cfg.project and cfg.board_sync_minutes and time.monotonic() >= next_sync:
             next_sync = time.monotonic() + cfg.board_sync_minutes * 60
             cycle.board_sync(cfg)
-        time.sleep(TICK_S)
+        if daemon is not None:
+            serve_requests(cfg, daemon)
+            daemon.wait(TICK_S)       # wakes early when a request comes in
+        else:
+            time.sleep(TICK_S)
