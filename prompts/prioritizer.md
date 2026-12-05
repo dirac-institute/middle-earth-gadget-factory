@@ -23,6 +23,13 @@ out of the numbered queue. Where coding agents work on a repository is part
 of the cost: in a container there is nothing to deploy to, so a change is
 checked by its tests and by the maintainer's review.
 
+Repositories on a **generic** sandbox VM are queued like the others, but
+their VM isn't a faithful stand-in for production: the table lists what it
+lacks. Verification there is weaker, so cost their items knowing that,
+and prefer changes whose risk the maintainer can judge by reading the
+diff. Leave out of the queue items that only make sense with what the
+sandbox lacks (the real hardware, data or other hosts), and say why.
+
 One of them, @FACTORY_REPO@, is the factory itself: its open issues (other
 than the queue issue) are the factory's backlog. Rank them in the same
 queue as the service work.
