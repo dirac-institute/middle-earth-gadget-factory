@@ -12,6 +12,10 @@ A run is one of these kinds (each started by the scheduler, or by hand with
 
 and, by hand only, a coding session on one named item (`--item`).
 
+Separately, every [schedule] board_sync_minutes, board_sync() adds new open
+issues and PRs to the kanban board (board.py). It is not a run: no agent,
+no preflight, no run directory; it is skipped while a run holds the lock.
+
 Every run starts with the preflight: secrets present, GitHub token works,
 AI login works, enough disk. Anything wrong goes to Slack (once, then a
 daily reminder) and stops the run. It also checks that each repo's default
@@ -30,10 +34,11 @@ import fnmatch
 import logging
 import shutil
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import agents, notify, prompts, providers, workqueue
+from . import agents, board, notify, prompts, providers, workqueue
 from .config import WORKSPACES, Config, Repo
 from .github import GitHub, GitHubError, split_ref
 from .sandbox import base_image
@@ -53,6 +58,7 @@ STOP_RESULTS = {"blocked"}
 # daily reminder) rather than at every check.
 LOGIN = "claude-login"
 RULESET = "ruleset-"     # + the repo's owner/name
+BOARD = "kanban-board"
 
 # The rules a repo's default branch must have (deploy/github-ruleset-main.json):
 # no deletion, no force-push, changes only by pull request.
@@ -272,6 +278,12 @@ def prioritize(ctx: agents.RunContext, gh: GitHub, pass_name: str,
     note = PASS_NOTES[pass_name].format(
         max=cfg.max_coding_sessions,
         results="\n".join(f"- {e.ref}: {r}" for e, r in results or []) or "- (none)")
+    view = board_before(ctx, gh)
+    board_section = "" if view is None else prompts.fragment(
+        "board", BOARD=board.describe(view.cards, view.statuses),
+        OVERRIDES="\n".join(o.describe() for o in view.overrides) or "(none)",
+        STATUSES=", ".join(view.statuses), SETTABLE=", ".join(view.settable),
+        SIZES=", ".join(view.sizes), BOARD_FILE="/run/factory/out/board.json")
     prompt = prompts.render(
         cfg, "prioritizer",
         PASS_NOTE=note,
@@ -281,6 +293,7 @@ def prioritize(ctx: agents.RunContext, gh: GitHub, pass_name: str,
         PREVIOUS_QUEUE=_previous_queue(cfg),
         OUTPUT_FILE="/run/factory/out/queue.md",
         MAX_ITEMS=str(max(5, cfg.max_coding_sessions * 2)),
+        BOARD_SECTION=board_section,
     )
     label = f"prioritizer-{pass_name}"
     outcome = agents.run_in_container(ctx, agents.AGENT_TYPES["prioritizer"], label=label,
@@ -301,6 +314,8 @@ def prioritize(ctx: agents.RunContext, gh: GitHub, pass_name: str,
             gh.set_issue_body(repo, num, text)
         except GitHubError as e:
             log.error("couldn't publish the queue: %s", e)
+    if view is not None:
+        board_after(ctx, view, ctx.run_dir / label / "out" / "board.json")
     return entries
 
 
@@ -380,6 +395,8 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
             check_policy_files(ctx, gh, repo.github, started)
         result = "timeout" if outcome.timed_out else (outcome.result or "no-result")
         results.append((entry, result))
+        if cfg.project:
+            board.release(cfg.state(), [entry.ref])
         if result in STOP_RESULTS:
             log.info("stopping: session ended %s", result)
             break
@@ -443,6 +460,97 @@ def check_policy_files(ctx: agents.RunContext, gh: GitHub, repo: str, since: str
             log.info("policy check: %s#%d changes %s", repo, n, ", ".join(hit_protected + others))
     except GitHubError as e:
         log.error("couldn't check %s's PRs against the policy: %s", repo, e)
+
+
+# ── the kanban board ─────────────────────────────────────────────────────────
+
+def open_project(cfg: Config, gh: GitHub) -> board.Project:
+    return board.Project(gh, cfg.project_owner, cfg.project)
+
+
+def board_sync(cfg: Config) -> None:
+    """Scheduled: add new open items to the board. Only logs failures: the
+    next prioritizer pass syncs too, and reports a board that stays broken."""
+    if not cfg.project:
+        return
+    with run_lock(cfg) as got:
+        if not got:
+            log.info("board sync: a run is going; skipping")
+            return
+        try:
+            gh = GitHub(Secrets.load(cfg.secrets_dir).get("github-token"))
+            board.sync(open_project(cfg, gh), [r.github for r in cfg.repos])
+        except (MissingSecret, GitHubError, board.BoardError) as e:
+            log.error("board sync failed: %s", e)
+
+
+@dataclass
+class BoardView:
+    """The board as a prioritizer pass found it."""
+    project: board.Project
+    cards: list[board.Card]
+    overrides: list[board.Override]
+    statuses: list[str]          # every column, in the board's order
+    settable: list[str]          # the columns the prioritizer may use
+    sizes: list[str]
+
+
+def board_before(ctx: agents.RunContext, gh: GitHub) -> BoardView | None:
+    """Before a prioritizer pass: sync, read the board, find the maintainer's moves.
+
+    None if there is no board, or it can't be read (the pass then goes ahead
+    without it, and leaves the board alone).
+    """
+    cfg = ctx.cfg
+    if not cfg.project:
+        return None
+    try:
+        project = open_project(cfg, gh)
+        board.sync(project, [r.github for r in cfg.repos])
+        cards = project.load()
+        overrides = board.update_overrides(cfg.state(), cards)
+    except (GitHubError, board.BoardError) as e:
+        _board_failed(ctx, f"couldn't read the kanban board: {e}")
+        return None
+    if overrides:
+        log.info("board: the maintainer's moves:\n%s", "\n".join(o.describe() for o in overrides))
+    statuses = list(project.options(board.STATUS).values())
+    return BoardView(project, cards, overrides, statuses,
+                     [s for s in statuses if s.lower() in board.SETTABLE],
+                     list(project.options(board.SIZE).values()))
+
+
+def board_after(ctx: agents.RunContext, view: BoardView, wanted_file: Path) -> None:
+    """After a prioritizer pass: apply its board.json, then snapshot the board."""
+    cfg = ctx.cfg
+    try:
+        wanted = board.parse_wanted(wanted_file.read_text()) if wanted_file.exists() else []
+    except (ValueError, board.BoardError) as e:
+        log.error("board: ignoring the prioritizer's board.json: %s", e)
+        wanted = []
+    if not wanted_file.exists():
+        log.warning("board: the prioritizer wrote no board.json; the board keeps its state")
+    try:
+        cards = view.project.load()     # as it is now: the prioritizer took a while
+        plan = board.plan(cards, wanted, view.overrides,
+                          view.project.options(board.STATUS), view.project.options(board.SIZE))
+        for why in plan.skipped:
+            log.info("board: left alone: %s", why)
+        calls = board.apply(view.project, cards, plan)
+        log.info("board: %d change(s); Ready is %s", calls,
+                 ", ".join(c.ref for c in plan.order) or "(empty)")
+        board.save_snapshot(cfg.state(), view.project.load())
+    except (GitHubError, board.BoardError) as e:
+        _board_failed(ctx, f"couldn't update the kanban board: {e}")
+        return
+    notify.resolved(ctx.secrets, BOARD, "The kanban board can be read and written again.")
+
+
+def _board_failed(ctx: agents.RunContext, what: str) -> None:
+    log.error("%s", what)
+    notify.needs_human(ctx.secrets, what + "; the run goes on without it",
+                       "check the GitHub token still has organization Projects: Read and write, "
+                       "and `[github] project` in config/factory.toml", key=BOARD)
 
 
 # ── summarize ────────────────────────────────────────────────────────────────

@@ -123,6 +123,43 @@ morning rather than at 1 AM).
 Every agent ends with a `FACTORY_RESULT: worked | nothing-to-do |
 needs-input | blocked` line, which the controller reads.
 
+### The kanban board
+
+`factory/board.py`; factory issue #31 (part 1 of 2). A GitHub project
+(`[github] project` in `config/factory.toml`) shows all the work: every
+open issue in the configured repos, and every open PR that closes no open
+issue (a PR that does shows on its issue's card). Columns are its Status:
+Backlog, Triage, Ready, In progress, Blocked, Needs review, Done. Its Size
+field is the prioritizer's cost. In part 1 the board is a view: coding
+still takes its work from `queue.md`. Part 2 (#32) makes it the source.
+
+- **Sync.** The org allows one auto-add workflow, so the controller adds
+  missing items itself, to Triage: every `board_sync_minutes` (no agent, no
+  Claude usage; skipped while a run holds the lock) and before each
+  prioritizer pass. It changes nothing else.
+- **The prioritizer decides, the controller writes.** The prompt shows
+  the board; the prioritizer writes `board.json` next to `queue.md` (each
+  card's status and size, Ready in rank order) and the controller applies
+  it through GraphQL. The agent never writes the board.
+- **What the factory never does:** set Done (the project's "Auto-close
+  issue" workflow would then close the issue, and agents don't close
+  issues), or move a card into or out of Backlog, which is the
+  maintainer's.
+- **The maintainer's moves.** Everything is written as the maintainer's
+  account, so GitHub can't say who moved a card. After applying, the
+  controller saves the board (`board-snapshot.json` in the state
+  directory); before the next pass, anything different is the
+  maintainer's: a column change, a size, or a card dragged within or into
+  Ready (found by comparing the order of the whole board). These
+  *overrides* are kept in `board-overrides.json`, shown to the prioritizer,
+  and enforced when applying: the card keeps its column and size, and a
+  card placed in Ready goes back to the top, or below the same card. One
+  ends when the item closes, the card is moved again, or a coding session
+  works on the item. Moves into In progress don't count, because the
+  project's "Pull request linked to issue" workflow makes them.
+- A board that can't be read or written is reported (once, then daily)
+  and the run goes on without it.
+
 ### Why a prioritization agent hands out the work
 
 The nightly agent this replaces (gadget-monitor `nightly/`) chose its own

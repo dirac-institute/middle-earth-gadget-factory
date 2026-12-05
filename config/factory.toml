@@ -43,6 +43,11 @@ min_minutes_for_session = 60
 # the plan's 5-hour usage window, which has reset by the night's session.
 # (Usage isn't measured yet: factory issues #4 and #34.)
 max_coding_sessions = 6
+# Every this many minutes, add any new open issues and PRs to the kanban board
+# ([github] project), in Triage. No agent and no Claude usage: a few GitHub
+# API calls. 0 turns it off. Skipped while another run is going (each
+# prioritizer pass syncs the board first anyway).
+board_sync_minutes = 15
 
 [github]
 # The repository that holds this factory. The prioritization agent may open
@@ -50,8 +55,13 @@ max_coding_sessions = 6
 factory_repo = "dirac-institute/middle-earth-gadget-factory"
 # The issue (in factory_repo) where the controller publishes the work queue
 # the prioritization agent writes. Empty: the queue is only kept in the
-# run's log directory. (To be replaced by a kanban board: factory issue #23.)
+# run's log directory. (To be replaced by the kanban board: factory issue #32.)
 queue_issue = "dirac-institute/middle-earth-gadget-factory#1"
+# The kanban board: the number of a project owned by factory_repo's
+# organization (https://github.com/orgs/dirac-institute/projects/7). It shows
+# every open issue and PR of the repos below; the prioritizer ranks and costs
+# them there too (factory issue #31). 0: no board.
+project = 7
 # The git author for agent commits.
 git_name = "Gadget factory agent"
 git_email = "gadget-factory@users.noreply.github.com"

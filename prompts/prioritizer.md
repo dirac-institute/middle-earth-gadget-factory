@@ -158,6 +158,8 @@ Never a bare `#73` or "PR 73": in the queue issue, a bare `#73` links to
 @FACTORY_REPO@'s #73, which is a different item. (The numbered queue lines
 keep their `owner/repo#N` form; the controller reads those.)
 
+@BOARD_SECTION@
+
 Then finish (see "Finishing" above): `worked` if you wrote a queue with at
 least one entry, `nothing-to-do` if nothing is actionable (write the file
 anyway, with the sections that explain why).

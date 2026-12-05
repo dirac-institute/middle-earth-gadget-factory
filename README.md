@@ -59,7 +59,16 @@ Each run's files are in `/usr/local/opt/gadget-factory/runs/<date_time>/`:
 final summary), `prioritizer-opening.jsonl`, `coder-N.jsonl` and
 `prioritizer-closing.jsonl` (full agent
 transcripts, one JSON event per line), `coder-N.console.log` (the VM's
-console) and `prioritizer-*/out/queue.md`. Runs are kept 60 days.
+console) and `prioritizer-*/out/queue.md` and `board.json` (the board
+the prioritizer asked for; what the controller did with it is in
+`run.log`). Runs are kept 60 days.
+
+The kanban board is [project 7](https://github.com/orgs/dirac-institute/projects/7)
+(DESIGN.md, "The kanban board"). Drag cards to steer the factory: it keeps
+your moves. The scheduler's log shows the board syncs; the state directory
+holds `board-snapshot.json` (the board as the factory last left it) and
+`board-overrides.json` (your moves it is holding to). Deleting both makes
+the next pass start fresh, with no overrides.
 
 Follow a session while it runs:
 

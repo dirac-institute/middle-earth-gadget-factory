@@ -7,6 +7,9 @@ cycle.py): session_times, prioritize_times, login_check_times.
 
 A slot that passed while the container was stopped is skipped unless it is
 still within start_window_minutes.
+
+Between runs, every board_sync_minutes, it also syncs the kanban board
+(cycle.board_sync: no agent, just GitHub API calls).
 """
 from __future__ import annotations
 
@@ -51,6 +54,7 @@ def main(cfg: Config) -> None:
     for kind in cycle.KINDS:
         log.info("scheduler: %s at %s (local time)", kind,
                  ", ".join(cfg.schedule_times.get(kind, [])) or "never")
+    next_sync = 0.0
     while True:
         found = due(cfg, datetime.now(), last)
         if found:
@@ -60,4 +64,7 @@ def main(cfg: Config) -> None:
             state_file.write_text(json.dumps(last))
             log.info("starting the %s run for %s", kind, slot)
             cycle.run(cfg, kind)
+        if cfg.project and cfg.board_sync_minutes and time.monotonic() >= next_sync:
+            next_sync = time.monotonic() + cfg.board_sync_minutes * 60
+            cycle.board_sync(cfg)
         time.sleep(TICK_S)

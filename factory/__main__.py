@@ -132,7 +132,15 @@ def cmd_show_prompt(cfg, args) -> int:
         "prioritizer": dict(PASS_NOTE=cycle.PASS_NOTES["opening"].format(max=3, results=""),
                             REPOS_TABLE="| owner/repo | yes |", FACTORY_REPO=cfg.factory_repo,
                             QUEUE_ISSUE=cfg.queue_issue or "(none)", PREVIOUS_QUEUE="(none)",
-                            OUTPUT_FILE="/run/factory/out/queue.md", MAX_ITEMS="6"),
+                            OUTPUT_FILE="/run/factory/out/queue.md", MAX_ITEMS="6",
+                            BOARD_SECTION=prompts.fragment(
+                                "board", BOARD="**Ready** (1) (top = rank 1)\n- owner/repo#1",
+                                OVERRIDES="(none)",
+                                STATUSES="Backlog, Triage, Ready, Blocked, In progress, "
+                                         "Needs review, Done",
+                                SETTABLE="Triage, Ready, Blocked, In progress, Needs review",
+                                SIZES="XS, S, M, L, XL",
+                                BOARD_FILE="/run/factory/out/board.json")),
         "coder": dict(REPO="owner/repo", REPO_NAME="repo",
                       WORKSPACE=cycle.workspace_prompt(_sample_repo(args.workspace)),
                       ITEM_REF="owner/repo#1", ITEM_NUMBER="1", ITEM_KIND="issue",

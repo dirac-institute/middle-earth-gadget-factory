@@ -2,8 +2,9 @@
 
 Agents use `gh` directly; the controller only checks the token and each
 repo's branch rules, looks up what a queue entry is, publishes the queue
-and run summaries, and checks factory PRs against the policy
-(cycle.check_policy_files). Plain urllib, so the controller needs no extra
+and run summaries, checks factory PRs against the policy
+(cycle.check_policy_files), and writes the kanban board (board.py, through
+graphql()). Plain urllib, so the controller needs no extra
 packages.
 """
 from __future__ import annotations
@@ -42,6 +43,14 @@ class GitHub:
             raise GitHubError(f"{method} {path}: HTTP {e.code} {e.read()[:300]!r}") from e
         except urllib.error.URLError as e:
             raise GitHubError(f"{method} {path}: {e.reason}") from e
+
+    def graphql(self, query: str, variables: dict | None = None) -> dict:
+        """A GraphQL query or mutation; returns its "data". Errors raise GitHubError."""
+        reply = self._call("POST", "/graphql", {"query": query, "variables": variables or {}})
+        if reply.get("errors"):
+            messages = "; ".join(e.get("message", "?") for e in reply["errors"])
+            raise GitHubError(f"GraphQL: {messages[:300]}")
+        return reply["data"]
 
     def whoami(self) -> str:
         return self._call("GET", "/user")["login"]
