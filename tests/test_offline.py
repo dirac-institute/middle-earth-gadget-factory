@@ -84,13 +84,68 @@ class TestPieces(Base):
         factory = self.cfg.repo("dirac-institute/middle-earth-gadget-factory")
         self.assertEqual(factory.workspace, "container")
 
+    def test_generic_workspace(self):
+        # A generic repo needs its not_faithful list, and gets a made-up identity.
+        with self.assertRaises(ValueError):
+            config.Repo(name="middle-earth-x", github="o/x", workspace="generic")
+        r = config.Repo(name="middle-earth-x", github="o/x", workspace="generic",
+                        not_faithful=["No GPU."])
+        self.assertEqual((r.vm_name, r.fqdn, r.svc_user), ("x", "x.sandbox.test", "astro-x"))
+        self.assertEqual((r.svc_uid, r.svc_gid), (config.GENERIC_UID, config.GENERIC_GID))
+        self.assertTrue(r.workable and r.in_vm)
+        # The list means nothing for a faithful VM or a container.
+        with self.assertRaises(ValueError):
+            config.Repo(name="x", github="o/x", workspace="container", not_faithful=["a"])
+        # Postgres is the first generic repo, under its real short hostname.
+        pg = self.cfg.repo("dirac-institute/middle-earth-postgres")
+        self.assertEqual(pg.workspace, "generic")
+        self.assertEqual((pg.vm_name, pg.fqdn), ("mpg", "mpg.sandbox.test"))
+        self.assertTrue(pg.not_faithful)
+        # Only postgres was switched on.
+        self.assertEqual([r.name for r in self.cfg.repos if r.workspace == "generic"],
+                         ["middle-earth-postgres"])
+
+    def test_generic_prompt_lists_what_isnt_faithful(self):
+        pg = self.cfg.repo("dirac-institute/middle-earth-postgres")
+        text = cycle.workspace_prompt(pg)
+        self.assertIn("Where you are: a generic sandbox VM", text)
+        self.assertIn("mpg.sandbox.test", text)
+        self.assertIn("/root/middle-earth-postgres", text)
+        self.assertIn("Not tested here", text)
+        for line in pg.not_faithful:
+            self.assertIn(f"- {line}", text)
+        # Each workspace a repo can have renders with no placeholder left over.
+        for repo in self.cfg.repos:
+            if repo.workable:
+                self.assertNotRegex(cycle.workspace_prompt(repo), r"@[A-Z_]+@", repo.name)
+
+    def test_prioritizer_sees_what_isnt_faithful(self):
+        pg = self.cfg.repo("dirac-institute/middle-earth-postgres")
+        row = cycle.repo_row(pg)
+        self.assertTrue(row.startswith("yes: a generic sandbox VM"))
+        self.assertIn("Not faithful: ", row)
+        self.assertNotIn("|", row)
+        self.assertTrue(cycle.repo_row(self.cfg.repo("dirac-institute/middle-earth-gpu"))
+                        .startswith("no: "))
+
+    def test_show_prompt_for_each_workspace(self):
+        import contextlib
+        import io
+        from factory.__main__ import main
+        for ws in ["vm", "generic", "container"]:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch("factory.config.load",
+                                                             return_value=self.cfg):
+                self.assertEqual(main(["show-prompt", "coder", "--workspace", ws]), 0)
+            self.assertIn("## Where you are", out.getvalue())
+
     def test_missing_placeholder_is_an_error(self):
         with self.assertRaises(ValueError):
             prompts.render(self.cfg, "coder", REPO="o/r")
 
     def test_sandbox_cloud_init(self):
         import re
-        for repo in [r for r in self.cfg.repos if r.workspace == "vm"]:
+        for repo in [r for r in self.cfg.repos if r.in_vm]:
             text = agents.sandbox_user_data(self.cfg, repo).replace("@SSH_PUBKEY@", "ssh-ed25519 AAAA k")
             self.assertEqual(re.findall(r"@[A-Z_]+@", text), [], repo.name)
             try:
@@ -208,14 +263,19 @@ class TestRun(Base):
                 "1. dirac-institute/middle-earth-ztf#12 — cost S — first\n"
                 "2. dirac-institute/middle-earth-gpu#3 — cost S — no sandbox, must be skipped\n"
                 "3. dirac-institute/middle-earth-service-example#5 — cost M — second\n"
-                "4. dirac-institute/middle-earth-gadget-factory#9 — cost S — third, in a container\n")
+                "4. dirac-institute/middle-earth-gadget-factory#9 — cost S — third, in a container\n"
+                "5. dirac-institute/middle-earth-postgres#10 — cost S — fourth, generic VM\n")
             transcript.write_text(RESULT.format(json.dumps("queued\nFACTORY_RESULT: worked")))
         return 0
 
     def fake_sandbox(self, ctx, agent, *, label, prompt, repo, extra_env=None):
         self.sandboxed.append((repo.name, label))
         self.assertIn("Work only on this item", prompt)
-        self.assertIn("Where you are: a sandbox VM", prompt)
+        if repo.workspace == "generic":
+            self.assertIn("Where you are: a generic sandbox VM", prompt)
+            self.assertIn(repo.not_faithful[0], prompt)
+        else:
+            self.assertIn("Where you are: a sandbox VM", prompt)
         s = SessionResult(True, "done\nFACTORY_RESULT: worked", False)
         return agents.Outcome(s, "worked", ctx.run_dir / f"{label}.jsonl")
 
@@ -224,16 +284,18 @@ class TestRun(Base):
         gh = protected_github()
         gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
         gh.open_pulls.return_value = []
-        self.cfg.max_coding_sessions = 3
+        self.cfg.max_coding_sessions = 4
         with mock.patch("factory.containers.run_agent", self.fake_container), \
              mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
              mock.patch("factory.cycle.GitHub", return_value=gh), \
              mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
              mock.patch("factory.notify.post") as post:
             self.assertTrue(cycle.run(self.cfg))
-        # The gpu repo has no sandbox, so it is skipped; order is the queue's.
+        # The gpu repo has no workspace, so it is skipped; postgres has a
+        # generic VM, so it isn't. Order is the queue's.
         self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
-                                          ("middle-earth-service-example", "coder-2")])
+                                          ("middle-earth-service-example", "coder-2"),
+                                          ("middle-earth-postgres", "coder-4")])
         # Prioritization opens and closes the session; the factory item is
         # coded in a container, then its PRs are checked against the policy.
         self.assertEqual(self.calls, ["factory-health-check", "factory-prioritizer-opening",

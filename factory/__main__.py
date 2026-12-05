@@ -15,7 +15,7 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
     factoryctl sandbox --repo NAME      boot a sandbox VM for a repo and hold it, to
                                         look around by hand (Ctrl-C ends it)
     factoryctl notify "text"            send a Slack message (tests the webhook)
-    factoryctl show-prompt AGENT [--workspace vm|container]
+    factoryctl show-prompt AGENT [--workspace vm|generic|container]
                                         print an agent's prompt with sample values
 """
 from __future__ import annotations
@@ -103,7 +103,7 @@ def cmd_prepare(cfg, args) -> int:
 
 def cmd_sandbox(cfg, args) -> int:
     repo = next((r for r in cfg.repos if r.name == args.repo), None)
-    if repo is None or repo.workspace != "vm":
+    if repo is None or not repo.in_vm:
         print(f"no repo named {args.repo!r} with a sandbox VM workspace")
         return 1
     with agents.open_sandbox(cfg, repo, f"factory-manual-{repo.vm_name}") as vm:
@@ -117,6 +117,14 @@ def cmd_sandbox(cfg, args) -> int:
         except KeyboardInterrupt:
             pass
     return 0
+
+
+def _sample_repo(workspace: str) -> config.Repo:
+    """A made-up repo in the given workspace, for show-prompt."""
+    vm = dict(vm_name="host", fqdn="host.example.edu", svc_user="astro-host")
+    extra = {"vm": vm, "generic": dict(not_faithful=["(the repo's not_faithful list)"])}
+    return config.Repo(name="repo", github="owner/repo", workspace=workspace,
+                       **extra.get(workspace, {}))
 
 
 def cmd_show_prompt(cfg, args) -> int:
@@ -134,8 +142,7 @@ def cmd_show_prompt(cfg, args) -> int:
                                 SIZES="XS, S, M, L, XL",
                                 BOARD_FILE="/run/factory/out/board.json")),
         "coder": dict(REPO="owner/repo", REPO_NAME="repo",
-                      WORKSPACE=prompts.fragment(f"workspaces/{args.workspace}", REPO_NAME="repo",
-                                                 FQDN="host.example.edu"),
+                      WORKSPACE=cycle.workspace_prompt(_sample_repo(args.workspace)),
                       ITEM_REF="owner/repo#1", ITEM_NUMBER="1", ITEM_KIND="issue",
                       ITEM_TITLE="Example", ITEM_URL="https://github.com/owner/repo/issues/1",
                       ITEM_NOTE="example"),
@@ -162,7 +169,7 @@ def main(argv=None) -> int:
     p.add_argument("text")
     p = sub.add_parser("show-prompt")
     p.add_argument("agent", choices=sorted(agents.AGENT_TYPES))
-    p.add_argument("--workspace", choices=["vm", "container"], default="vm",
+    p.add_argument("--workspace", choices=["vm", "generic", "container"], default="vm",
                    help="for the coder: which workspace section to show")
     args = parser.parse_args(argv)
 

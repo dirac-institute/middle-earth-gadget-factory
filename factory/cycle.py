@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import agents, board, notify, prompts, providers, workqueue
-from .config import WORKSPACES, Config
+from .config import WORKSPACES, Config, Repo
 from .github import GitHub, GitHubError, split_ref
 from .sandbox import base_image
 from .sandbox.vm import SandboxError
@@ -254,6 +254,15 @@ PASS_NOTES = {
 }
 
 
+def repo_row(repo: Repo) -> str:
+    """The prioritizer's "can coding agents work on it?" cell for a repo."""
+    text = f"{'yes' if repo.workable else 'no'}: {WORKSPACES[repo.workspace]}"
+    if repo.not_faithful:
+        text += ". Not faithful: " + "; ".join(f.rstrip(".") for f in repo.not_faithful)
+    # A pipe would end the table cell early.
+    return text.replace("|", "/")
+
+
 def _previous_queue(cfg: Config) -> str:
     try:
         return (cfg.state() / "queue.md").read_text()
@@ -264,8 +273,7 @@ def _previous_queue(cfg: Config) -> str:
 def prioritize(ctx: agents.RunContext, gh: GitHub, pass_name: str,
                results: list[tuple] | None = None) -> list[workqueue.Entry]:
     cfg = ctx.cfg
-    rows = "\n".join(f"| {r.github} | {'yes' if r.workable else 'no'}: {WORKSPACES[r.workspace]} |"
-                     for r in cfg.repos)
+    rows = "\n".join(f"| {r.github} | {repo_row(r)} |" for r in cfg.repos)
     clone = [{"repo": r.github, "dest": f"/work/repos/{r.name}"} for r in cfg.repos]
     note = PASS_NOTES[pass_name].format(
         max=cfg.max_coding_sessions,
@@ -361,8 +369,7 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
         kind = "pull request" if "pull_request" in item else "issue"
         prompt = prompts.render(
             cfg, "coder", REPO=repo.github, REPO_NAME=repo.name,
-            WORKSPACE=prompts.fragment(f"workspaces/{repo.workspace}", REPO_NAME=repo.name,
-                                       **({"FQDN": repo.fqdn} if repo.workspace == "vm" else {})),
+            WORKSPACE=workspace_prompt(repo),
             ITEM_REF=entry.ref, ITEM_NUMBER=str(entry.number), ITEM_KIND=kind,
             ITEM_TITLE=item.get("title", ""), ITEM_URL=item.get("html_url", ""),
             ITEM_NOTE=entry.note or "(no reason given)")
@@ -374,7 +381,7 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
                 outcome = agents.run_in_container(
                     ctx, coder, label=f"coder-{n}", prompt=prompt, workdir=f"/work/{repo.name}",
                     clone=[{"repo": repo.github, "dest": f"/work/{repo.name}"}])
-            else:
+            else:       # "vm" or "generic": both are sandbox VMs
                 outcome = agents.run_in_sandbox(ctx, coder, label=f"coder-{n}",
                                                 prompt=prompt, repo=repo)
         except SandboxError as e:
@@ -394,6 +401,16 @@ def code(ctx: agents.RunContext, gh: GitHub, entries: list[workqueue.Entry],
             log.info("stopping: session ended %s", result)
             break
     return results
+
+
+def workspace_prompt(repo: Repo) -> str:
+    """The coder prompt's "Where you are" section, for the repo's workspace."""
+    values = {"REPO_NAME": repo.name}
+    if repo.in_vm:
+        values.update(VM_NAME=repo.vm_name, FQDN=repo.fqdn, SVC_USER=repo.svc_user)
+    if repo.workspace == "generic":
+        values["NOT_FAITHFUL"] = "\n".join(f"- {line}" for line in repo.not_faithful)
+    return prompts.fragment(f"workspaces/{repo.workspace}", **values)
 
 
 def _github_time() -> str:

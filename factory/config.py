@@ -14,9 +14,16 @@ CONFIG_DIR = Path(os.environ.get("FACTORY_CONFIG_DIR", FACTORY_ROOT / "config"))
 # Where coding agents work on a repo (`workspace` in [[repos]]).
 WORKSPACES = {
     "vm": "a sandbox VM standing in for the repo's production host",
+    "generic": "a generic sandbox VM with a stand-in identity, not faithful to production "
+               "in the ways listed",
     "container": "the agent container: code and tests only, no host to deploy to",
     "none": "nowhere: prioritized and costed, never worked on",
 }
+
+# The stand-in service account's ids in generic sandboxes. Made up: shaped
+# like IT's ids, but not those of any repo in config/factory.toml.
+GENERIC_UID = 1999999
+GENERIC_GID = 2199999
 
 
 @dataclass
@@ -29,6 +36,8 @@ class Repo:
     svc_user: str = ""
     svc_uid: int = 0
     svc_gid: int = 0
+    # What a generic sandbox doesn't reproduce for this repo, one line each.
+    not_faithful: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.workspace not in WORKSPACES:
@@ -36,10 +45,27 @@ class Repo:
                              f"not {self.workspace!r}")
         if self.workspace == "vm" and not (self.vm_name and self.fqdn and self.svc_user):
             raise ValueError(f"repo {self.name}: a vm workspace needs vm_name, fqdn and svc_user")
+        if self.workspace == "generic":
+            if not self.not_faithful:
+                raise ValueError(f"repo {self.name}: a generic workspace needs a not_faithful list")
+            # A made-up identity, unless the config gives one. The .test
+            # domain is reserved (RFC 2606), so the name can't be a real host.
+            self.vm_name = self.vm_name or self.name.removeprefix("middle-earth-")
+            self.fqdn = self.fqdn or f"{self.vm_name}.sandbox.test"
+            self.svc_user = self.svc_user or f"astro-{self.vm_name}"
+            self.svc_uid = self.svc_uid or GENERIC_UID
+            self.svc_gid = self.svc_gid or GENERIC_GID
+        elif self.not_faithful:
+            raise ValueError(f"repo {self.name}: not_faithful is only for generic workspaces")
 
     @property
     def workable(self) -> bool:
         return self.workspace != "none"
+
+    @property
+    def in_vm(self) -> bool:
+        """Coding agents work on it in a sandbox VM (faithful or generic)."""
+        return self.workspace in ("vm", "generic")
 
 
 @dataclass

@@ -112,16 +112,31 @@ selinux = "permissive"
 #   workspace   where coding agents work on it:
 #                 "vm"        a sandbox VM standing in for its production
 #                             host (needs the vm_name ... settings below)
+#                 "generic"   the same sandbox VM, but NOT a faithful stand-in:
+#                             a made-up identity, and the repo's production
+#                             host has things the VM lacks (listed in
+#                             not_faithful). Agents test what they can and
+#                             say in the PR what they couldn't (issue #24).
 #                 "container" the agent container: code and tests, no host
 #                             to deploy to (the factory's own repo)
-#                 "none"      nowhere yet: it is prioritized and costed,
-#                             never worked on (factory issues #12, #24)
+#                 "none"      nowhere: it is prioritized and costed, never
+#                             worked on (until a sandbox can stand in for its
+#                             host, factory issue #12)
 #   vm_name, fqdn, svc_user, svc_uid, svc_gid
 #               what the sandbox VM pretends to be: its hostname and the
 #               service account IT would have written to /root/VM.set. These
 #               aren't secret. Copy them from the production host's VM.set
 #               where known; otherwise any consistent values will do, since
 #               nothing in the sandbox is shared with production.
+#               Required for "vm". Optional for "generic": by default the
+#               name without "middle-earth-", <that>.sandbox.test, and
+#               astro-<that> with made-up ids.
+#   not_faithful
+#               for "generic" only, and required there: a list of what the
+#               VM doesn't reproduce for this repo, one short sentence each.
+#               Coding agents get it in their prompt, the prioritization
+#               agent in its table of repos. Say what is missing and what
+#               that stops working, plus any local stand-in that helps.
 
 [[repos]]
 name = "middle-earth-gadget-monitor"
@@ -161,7 +176,18 @@ workspace = "none"
 [[repos]]
 name = "middle-earth-postgres"
 github = "dirac-institute/middle-earth-postgres"
-workspace = "none"
+workspace = "generic"
+# The production host is "mpg"; the repo keys its PostgreSQL settings on the
+# short hostname (postgres/hosts/mpg.conf), so the VM takes the same short
+# name. Its FQDN and service account stay made up (the defaults).
+vm_name = "mpg"
+not_faithful = [
+    "/data is a directory on the root disk, not the separate data partition: init.sh refuses to go on unless it is a mount point (`mount --bind /data /data` makes it one, for testing only).",
+    "/service/shire is a local directory, not the NFS share (root_squash, off-VM): init.sh's mount-point check needs the same bind-mount trick, and backups land on the VM's own disk.",
+    "No NFS or other network mounts at all, so boot ordering against remote filesystems (remote-fs.target) can't be seen in action; check the unit files and `systemctl show` output instead of a reboot.",
+    "The VM has the sandbox's CPU and memory, not mpg's, and no real database or backup history: restore and restore-test paths only work against data you create here.",
+    "Nothing outside the VM connects to it: no clients on port 5432, and the gadget monitor doesn't poll its metrics ports.",
+]
 
 [[repos]]
 name = "middle-earth-gpu"
