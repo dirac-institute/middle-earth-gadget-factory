@@ -55,20 +55,30 @@ mostly don't know other languages. Write so they can follow it:
 Two labels say an item is waiting on the maintainer, and which kind of
 attention it needs. An item has at most one of them.
 
-- **`Needs Review`**: code exists, and what's waiting is an implementation
-  decision: reviewing or merging it, or a question about how the code
-  does something.
-- **`Blocked`**: a conceptual or major decision is waiting: what to build,
-  whether to build it, which approach. Code may or may not exist yet. If
-  it does, it's Blocked only when the decision is fairly likely to be
-  taken and would mean deleting most of that code; otherwise it's
-  Needs Review.
+- **`Needs Review`**: code exists, and what's waiting is a person's step
+  on it: reviewing or merging it, a question about how the code does
+  something, or **verifying it once written**: deploying it, a reboot to
+  test a fallback, checking a dashboard or some output. That includes
+  steps only IT or another person can take, when the code they need
+  already exists.
+- **`Blocked`**: the work can't go forward until the maintainer decides
+  or drives something: a conceptual or major decision (what to build,
+  whether to build it, which approach), an action they have to drive in
+  the organization before the work can be done (a registration, an
+  access request, a value only they can read), or giving the task up.
+  Code may or may not exist yet. If it does, it's Blocked only when the
+  decision is fairly likely to be taken and would mean deleting most of
+  that code; otherwise it's Needs Review.
+
+On the board these are the columns either side of In progress: Blocked
+comes before the work, Needs review after it.
 
 Neither applies when the next step is the factory's, or nobody's. If a
 repository lacks one, create it: `gh label create "Needs Review" --color
-FBCA04 --description "Code exists; waiting on review or an implementation
-decision"`, or `gh label create Blocked --color B60205 --description
-"Waiting on a conceptual or major decision"` (with `-R owner/repo`).
+FBCA04 --description "Code exists; waiting on review, a decision about it,
+or a verification step"`, or `gh label create Blocked --color B60205
+--description "Waiting on a decision or action the maintainer must drive"`
+(with `-R owner/repo`).
 
 ## Finishing
 
