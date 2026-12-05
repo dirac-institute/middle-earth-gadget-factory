@@ -188,7 +188,9 @@ cards in Ready, top first.
   and enforced when applying: the card keeps its column and size, and a
   card placed in Ready goes back to the top, or below the same card. One
   ends when the item closes, the card is moved again, or a coding session
-  works on the item. Between passes, a drag in Ready takes effect at once:
+  works on the item. A move back to Triage is never an override: it hands
+  the card back to the prioritizer to judge again (the way to say "I've
+  done what this waited on"). Between passes, a drag in Ready takes effect at once:
   the controller reads Ready before every coding session.
 - **The project's own workflows** are kept to adding items to Triage and
   setting Done on close and merge. "Pull request linked to issue" (which
