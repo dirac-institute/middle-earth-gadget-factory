@@ -142,7 +142,7 @@ def cmd_show_prompt(cfg, args) -> int:
                       WORKSPACE=cycle.workspace_prompt(_sample_repo(args.workspace)),
                       ITEM_REF="owner/repo#1", ITEM_NUMBER="1", ITEM_KIND="issue",
                       ITEM_TITLE="Example", ITEM_URL="https://github.com/owner/repo/issues/1",
-                      ITEM_NOTE="example"),
+                      ITEM_NOTE="example", ITEM_BLOCKERS="none"),
     }
     print(prompts.render(cfg, args.agent, **samples[args.agent]))
     return 0

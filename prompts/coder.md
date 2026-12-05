@@ -29,6 +29,15 @@ hand them out in later sessions.
   one, stop and report that. Otherwise make the change on a new branch,
   `factory/@ITEM_NUMBER@-<short-slug>`, from `origin/main`. Partial progress is
   fine: do the part you can, and say what is left.
+- **If it depends on other work** that isn't done yet: open "blocked by"
+  issues on this one: **@ITEM_BLOCKERS@**. The prioritizer chose it anyway,
+  so look for a way to start: where a blocker has an open PR, build on its
+  branch, open your PR with that branch as its base ("stacked"), and say in
+  the description that it must be merged after that PR. If the dependency
+  really isn't there to build on (no PR, or too far from done), record it
+  ("Waiting on other work" above) if it isn't already, comment on the item
+  saying what it waits for, and finish with `nothing-to-do`: its card goes
+  back to Triage.
 - **If it is unclear** in a way that stops you, ask specific questions on it
   (one marked comment; never repeat an unanswered question), label the
   item `Blocked` or `Needs Review` by the kind of question ("Labels the

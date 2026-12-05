@@ -51,7 +51,8 @@ order, with the note you gave each card last time:
 What the columns mean:
 
 - **Backlog** is the maintainer's: don't rank, cost or list its cards.
-- **Triage**: new, or not judged yet.
+- **Triage**: new, not judged yet, or waiting on other work that is too far
+  from done to build on ("Waiting on other work" above).
 - **Ready**: actionable, ranked; the top card is worked next.
 - **In progress**: a coding session is working on it. Only the controller
   moves cards here, and it moves them on when the session ends. Outside a
@@ -190,7 +191,18 @@ applies it after you finish; you don't change the board yourself.
     agents can't work on go in Ready too, ranked the same way (the
     controller skips them).
   - **Needs review** and **Blocked**: agreeing with the labels.
-  - **Triage**: you haven't been able to judge it yet.
+  - **Triage**: you haven't been able to judge it yet, or it waits on other
+    work that is too far from done to build on; say in the note what it
+    waits for.
+
+  **Judge dependencies; don't just obey them.** Look at each item's
+  "blocked by" links (`gh api graphql` on `issue { blockedBy { nodes {
+  number state repository { nameWithOwner } } } }`) and ask whether they
+  still hold. Remove a link that's wrong or out of date; add one you find
+  missing. A dependency that is nearly done (an open PR close to merging)
+  is a chance, not a stop: rank the dependent item into Ready when it's
+  worth doing now, and say in its note which PR to build on. The coding
+  agent then stacks its PR on that one.
 - **size**: your cost, one of @SIZES@ (your S, M and L are the board's S,
   M and L).
 - **note**: one line. For a Ready card, why this and why now: the coding

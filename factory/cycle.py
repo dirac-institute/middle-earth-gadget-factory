@@ -368,6 +368,19 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
         if item.get("state") != "open":
             log.info("skipping %s: it's %s", entry.ref, item.get("state"))
             continue
+        blockers = []
+        if "pull_request" not in item:
+            try:
+                blockers = gh.open_blockers(entry.repo, entry.number)
+            except GitHubError as e:
+                log.warning("couldn't read %s's dependencies (%s); working on it anyway",
+                            entry.ref, e)
+                blockers = []
+            if blockers:
+                # The prioritizer judged it workable anyway (say, stacked on a
+                # nearly-done PR); the coder is told, and builds on them.
+                log.info("%s is blocked by open %s; working on it as ranked",
+                         entry.ref, ", ".join(blockers))
 
         n = len(results) + 1
         kind = "pull request" if "pull_request" in item else "issue"
@@ -376,7 +389,8 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
             WORKSPACE=workspace_prompt(repo),
             ITEM_REF=entry.ref, ITEM_NUMBER=str(entry.number), ITEM_KIND=kind,
             ITEM_TITLE=item.get("title", ""), ITEM_URL=item.get("html_url", ""),
-            ITEM_NOTE=entry.note or "(no reason given)")
+            ITEM_NOTE=entry.note or "(no reason given)",
+            ITEM_BLOCKERS=", ".join(blockers) or "none")
         log.info("coding session %d: %s (%s, in a %s)", n, entry.ref, kind, repo.workspace)
         card = start_card(ctx, project, entry)
         coder = agents.AGENT_TYPES["coder"]
