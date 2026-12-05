@@ -39,7 +39,10 @@ run_limit_minutes = 300
 # Don't start another coding session with less than this much time left.
 min_minutes_for_session = 60
 # At most this many coding sessions per run. Only one agent ever runs at a time.
-max_coding_sessions = 3
+# Sessions take 3-30 minutes, and a work session should use a good share of
+# the plan's 5-hour usage window, which has reset by the night's session.
+# (Usage isn't measured yet: factory issues #4 and #34.)
+max_coding_sessions = 6
 
 [github]
 # The repository that holds this factory. The prioritization agent may open
