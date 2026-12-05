@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from factory import agents, autonomy, config, cycle, prompts, scheduler, workqueue  # noqa: E402
+from factory import agents, autonomy, board, config, cycle, prompts, scheduler, workqueue  # noqa: E402
 from factory.providers.base import SessionResult  # noqa: E402
 
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
@@ -49,6 +49,7 @@ class Base(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             self.cfg = config.load()
         self.cfg.queue_issue = "o/factory#1"
+        self.cfg.project = 0        # the board tests turn it on
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -343,9 +344,6 @@ class TestRun(Base):
         self.assertEqual((self.cfg.secrets_dir / "claude-credentials.json").read_text(), before)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestRulesetCheck(unittest.TestCase):
     """What counts as a protected default branch."""
@@ -429,3 +427,343 @@ class TestPolicyCheck(Base):
         gh.add_labels.assert_not_called()
         post.assert_not_called()
 
+
+class FakeProject:
+    """An in-memory kanban board with board.Project's methods.
+
+    cards are in board order; open_items is {repo: [(content id, ref)]}.
+    """
+    STATUSES = ["Backlog", "Triage", "Ready", "Blocked", "In progress", "Needs review", "Done"]
+    SIZES = ["XS", "S", "M", "L", "XL"]
+
+    def __init__(self, cards=(), open_items=None):
+        self.cards = [board.Card(*c) if isinstance(c, tuple) else c for c in cards]
+        self.items = open_items or {}
+        self.calls = []
+
+    def options(self, field):
+        names = self.STATUSES if field == board.STATUS else self.SIZES
+        return {n.lower(): n for n in names}
+
+    def load(self):
+        return [board.Card(**vars(c)) for c in self.cards]
+
+    def open_items(self, repo):
+        if repo not in self.items:
+            raise cycle.GitHubError(f"can't read {repo}")
+        return self.items[repo]
+
+    def add(self, content_id):
+        ref = next(r for items in self.items.values() for i, r in items if i == content_id)
+        self.cards.insert(0, board.Card("item-" + content_id, ref, "OPEN", "", ""))
+        self.calls.append(("add", ref))
+        return "item-" + content_id
+
+    def card(self, ref):
+        return next(c for c in self.cards if c.ref == ref)
+
+    def set(self, item_id, field, value):
+        c = next(c for c in self.cards if c.id == item_id)
+        self.calls.append(("set", c.ref, field, value))
+        if field == board.STATUS:
+            c.status = value
+        else:
+            c.size = value
+
+    def move(self, item_id, after_id):
+        c = next(c for c in self.cards if c.id == item_id)
+        self.calls.append(("move", c.ref))
+        self.cards.remove(c)
+        at = 0 if after_id is None else [x.id for x in self.cards].index(after_id) + 1
+        self.cards.insert(at, c)
+
+    def drag(self, ref, status=None, top=False):
+        """The maintainer moves a card by hand."""
+        c = self.card(ref)
+        if status:
+            c.status = status
+        if top:
+            self.cards.remove(c)
+            self.cards.insert(0, c)
+
+    def column(self, status):
+        return [c.ref for c in self.cards if c.status == status and c.state == "OPEN"]
+
+
+def card(n, status, size="", state="OPEN", repo="o/r"):
+    return board.Card(f"i{n}", f"{repo}#{n}", state, status, size)
+
+
+class TestBoard(Base):
+    """The kanban board: sync, the prioritizer's board.json, the maintainer's moves."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.cfg.state()
+
+    def pass_(self, project, wanted):
+        """One prioritizer pass's worth of board work, as cycle does it."""
+        overrides = board.update_overrides(self.state, project.load())
+        cards = project.load()
+        p = board.plan(cards, wanted, overrides, project.options(board.STATUS),
+                       project.options(board.SIZE))
+        board.apply(project, cards, p)
+        board.save_snapshot(self.state, project.load())
+        return overrides, p
+
+    def test_sync_adds_missing_items_to_triage(self):
+        project = FakeProject([card(1, "Backlog")],
+                              {"o/r": [("c1", "o/r#1"), ("c2", "o/r#2")], "o/s": [("c3", "o/s#7")]})
+        added = board.sync(project, ["o/r", "o/s", "o/unreadable"])
+        self.assertEqual(added, ["o/r#2", "o/s#7"])
+        self.assertEqual(project.card("o/r#2").status, "Triage")
+        self.assertEqual(project.card("o/r#1").status, "Backlog")     # left alone
+        project.calls.clear()
+        self.assertEqual(board.sync(project, ["o/r", "o/s"]), [])
+        self.assertEqual(project.calls, [])
+
+    def test_prioritizer_sets_status_size_and_ready_order(self):
+        project = FakeProject([card(1, "Triage"), card(2, "Triage"), card(3, "Ready", "S"),
+                               card(4, "Backlog"), card(5, "Done", state="CLOSED"),
+                               card(6, "Needs review")])
+        wanted = [{"ref": "o/r#2", "status": "ready", "size": "M"},
+                  {"ref": "o/r#3", "status": "Ready"},
+                  {"ref": "O/R#1", "status": "Needs Review", "size": "XS"},
+                  {"ref": "o/r#4", "status": "Ready"},           # Backlog: the maintainer's
+                  {"ref": "o/r#6", "status": "Done"},            # never set by the factory
+                  {"ref": "o/r#9", "status": "Ready"}]           # not on the board
+        _, p = self.pass_(project, wanted)
+        self.assertEqual(project.column("Ready"), ["o/r#2", "o/r#3"])
+        self.assertEqual(project.card("o/r#2").size, "M")
+        self.assertEqual(project.card("o/r#1").status, "Needs review")
+        self.assertEqual(project.card("o/r#4").status, "Backlog")
+        self.assertEqual(project.card("o/r#6").status, "Needs review")
+        self.assertEqual(len(p.skipped), 3)
+        self.assertFalse([c for c in project.calls if c[0] == "set" and c[3] in ("Done", "Backlog")])
+
+        # The same wishes again: nothing to do.
+        project.calls.clear()
+        self.pass_(project, wanted)
+        self.assertEqual(project.calls, [])
+
+    def test_only_cards_out_of_order_are_moved(self):
+        project = FakeProject([card(n, "Ready") for n in (1, 2, 3, 4, 5)])
+        self.pass_(project, [{"ref": f"o/r#{n}", "status": "Ready"} for n in (1, 2, 5, 3, 4)])
+        self.assertEqual(project.column("Ready"), ["o/r#1", "o/r#2", "o/r#5", "o/r#3", "o/r#4"])
+        self.assertEqual([c for c in project.calls if c[0] == "move"], [("move", "o/r#5")])
+
+    def test_maintainer_moves_are_kept(self):
+        project = FakeProject([card(1, "Ready"), card(2, "Ready"), card(3, "Ready"),
+                               card(4, "Triage"), card(5, "Blocked")])
+        ranking = [{"ref": f"o/r#{n}", "status": "Ready"} for n in (1, 2, 3)] + \
+                  [{"ref": "o/r#4", "status": "Triage"}, {"ref": "o/r#5", "status": "Blocked"}]
+        self.pass_(project, ranking)
+
+        # By hand: #3 to the top of Ready, #2 to Blocked, #5 to Backlog, #4 sized.
+        project.drag("o/r#3", top=True)
+        project.drag("o/r#2", "Blocked")
+        project.drag("o/r#5", "Backlog")
+        project.card("o/r#4").size = "L"
+        overrides, _ = self.pass_(project, ranking + [{"ref": "o/r#4", "size": "S"}])
+        found = {o.ref: o for o in overrides}
+        self.assertEqual(set(found), {"o/r#3", "o/r#2", "o/r#5", "o/r#4"})
+        self.assertEqual(found["o/r#3"].after, "")
+        self.assertIn("at the top of Ready", found["o/r#3"].describe())
+        self.assertEqual(project.column("Ready"), ["o/r#3", "o/r#1"])
+        self.assertEqual(project.card("o/r#2").status, "Blocked")
+        self.assertEqual(project.card("o/r#5").status, "Backlog")
+        self.assertEqual(project.card("o/r#4").size, "L")
+
+        # They stick through later passes, though nothing differs from the snapshot now.
+        overrides, _ = self.pass_(project, ranking)
+        self.assertEqual(len(overrides), 4)
+        self.assertEqual(project.column("Ready"), ["o/r#3", "o/r#1"])
+
+        # A coding session works on #3: the prioritizer decides again.
+        board.release(self.state, ["o/r#3"])
+        self.pass_(project, ranking)
+        self.assertEqual(project.column("Ready"), ["o/r#1", "o/r#3"])
+
+        # #2 is closed: its override goes.
+        project.card("o/r#2").state = "CLOSED"
+        overrides, _ = self.pass_(project, ranking)
+        self.assertNotIn("o/r#2", {o.ref for o in overrides})
+
+    def test_card_placed_below_another_follows_it(self):
+        project = FakeProject([card(n, "Ready") for n in (1, 2, 3, 4)])
+        ranking = [{"ref": f"o/r#{n}", "status": "Ready"} for n in (1, 2, 3, 4)]
+        self.pass_(project, ranking)
+        project.cards.insert(1, project.cards.pop(3))      # #4 dragged below #1
+        overrides, _ = self.pass_(project, ranking)
+        self.assertEqual([(o.ref, o.after) for o in overrides], [("o/r#4", "o/r#1")])
+        self.assertEqual(project.column("Ready"), ["o/r#1", "o/r#4", "o/r#2", "o/r#3"])
+        # The prioritizer moves #1 down: #4 stays below it.
+        self.pass_(project, [ranking[n] for n in (1, 2, 0, 3)])
+        self.assertEqual(project.column("Ready"), ["o/r#2", "o/r#3", "o/r#1", "o/r#4"])
+
+    def test_new_cards_and_in_progress_moves_are_not_overrides(self):
+        project = FakeProject([card(1, "Ready")], {"o/r": [("c1", "o/r#1"), ("c2", "o/r#2")]})
+        self.pass_(project, [])
+        board.sync(project, ["o/r"])                      # #2 arrives in Triage
+        project.drag("o/r#1", "In progress")               # a PR was linked to #1
+        overrides, _ = self.pass_(project, [{"ref": "o/r#1", "status": "Needs review"}])
+        self.assertEqual(overrides, [])
+        self.assertEqual(project.card("o/r#1").status, "Needs review")
+
+    def test_first_pass_has_no_overrides(self):
+        project = FakeProject([card(1, "Blocked")])
+        overrides, _ = self.pass_(project, [])
+        self.assertEqual(overrides, [])
+
+    def test_describe(self):
+        text = board.describe([card(1, "Ready", "S"), card(2, "Backlog"), card(3, "Done", state="CLOSED")],
+                              FakeProject.STATUSES)
+        self.assertIn("**Ready** (1) (top = rank 1)\n- o/r#1 (size S)", text)
+        self.assertNotIn("o/r#3", text)
+
+    def test_parse_wanted(self):
+        self.assertEqual(board.parse_wanted('{"items": [{"ref": "o/r#1"}, 3, {"x": 1}]}'),
+                         [{"ref": "o/r#1"}])
+        with self.assertRaises(board.BoardError):
+            board.parse_wanted('[]')
+
+
+class TestProjectGraphQL(unittest.TestCase):
+    """board.Project reading GitHub's GraphQL replies (canned here)."""
+
+    FIELDS = {"organization": {"projectV2": {"id": "P", "fields": {"nodes": [
+        {"id": "F1", "name": "Status", "options": [{"id": "o1", "name": "Ready"},
+                                                   {"id": "o2", "name": "Needs review"}]},
+        {"id": "F2", "name": "Size", "options": [{"id": "s1", "name": "S"}]},
+        {}]}}}}
+
+    def gh(self, *replies):
+        gh = mock.MagicMock()
+        gh.graphql.side_effect = [self.FIELDS, *replies]
+        return gh
+
+    @staticmethod
+    def page(key, nodes, more=False, where="repository"):
+        conn = {key: {"pageInfo": {"hasNextPage": more, "endCursor": "c"}, "nodes": nodes}}
+        return {"organization": {"projectV2": conn}} if where == "project" else {"repository": conn}
+
+    def test_load_reads_cards_in_order(self):
+        issue = {"number": 3, "state": "OPEN", "repository": {"nameWithOwner": "o/r"}}
+        gh = self.gh(
+            self.page("items", [{"id": "a", "status": {"name": "Ready"}, "size": None, "content": issue},
+                                {"id": "draft", "content": {}}], more=True, where="project"),
+            self.page("items", [{"id": "b", "isArchived": True, "content": issue},
+                                {"id": "c", "status": None, "size": {"name": "S"},
+                                 "content": dict(issue, number=4, state="MERGED")}], where="project"))
+        project = board.Project(gh, "o", 7)
+        self.assertEqual(project.options("Status"), {"ready": "Ready", "needs review": "Needs review"})
+        cards = project.load()
+        self.assertEqual(cards, [board.Card("a", "o/r#3", "OPEN", "Ready", ""),
+                                 board.Card("c", "o/r#4", "MERGED", "", "S")])
+        self.assertEqual(gh.graphql.call_args_list[2][0][1]["cursor"], "c")
+
+    def test_open_items_skip_prs_that_close_an_open_issue(self):
+        gh = self.gh(
+            self.page("issues", [{"id": "I1", "number": 1}]),
+            self.page("pullRequests", [
+                {"id": "P2", "number": 2, "closingIssuesReferences": {"nodes": [{"state": "OPEN"}]}},
+                {"id": "P3", "number": 3, "closingIssuesReferences": {"nodes": [{"state": "CLOSED"}]}},
+                {"id": "P4", "number": 4, "closingIssuesReferences": {"nodes": []}}]))
+        self.assertEqual(board.Project(gh, "o", 7).open_items("o/r"),
+                         [("I1", "o/r#1"), ("P3", "o/r#3"), ("P4", "o/r#4")])
+
+    def test_set_looks_options_up_by_name(self):
+        gh = self.gh({})
+        board.Project(gh, "o", 7).set("item", "Status", "needs REVIEW")
+        self.assertEqual(gh.graphql.call_args[0][1],
+                         {"project": "P", "item": "item", "field": "F1", "option": "o2"})
+
+    def test_missing_project_or_field(self):
+        gh = mock.MagicMock()
+        gh.graphql.return_value = {"organization": {"projectV2": None}}
+        with self.assertRaises(board.BoardError):
+            board.Project(gh, "o", 7)
+        gh.graphql.return_value = {"organization": {"projectV2": {"id": "P", "fields": {"nodes": []}}}}
+        with self.assertRaises(board.BoardError):
+            board.Project(gh, "o", 7)
+
+
+class TestRunWithBoard(Base):
+    """A whole work session with the board on: synced, applied, snapshotted."""
+    fake_container = TestRun.fake_container
+    fake_sandbox = TestRun.fake_sandbox
+
+    def test_full_run_writes_the_board(self):
+        self.cfg.project = 7
+        project = FakeProject(
+            [card(12, "Triage", repo="dirac-institute/middle-earth-ztf"),
+             card(7, "Backlog", repo="dirac-institute/middle-earth-gadget-factory")],
+            {r.github: [] for r in self.cfg.repos})
+        project.items["dirac-institute/middle-earth-ztf"] = [("z12", "dirac-institute/middle-earth-ztf#12"),
+                                                             ("z13", "dirac-institute/middle-earth-ztf#13")]
+        prompts_seen = []
+        real = self.fake_container
+
+        def container(cfg, *, name, run_dir, **kw):
+            if name.startswith("factory-prioritizer-"):
+                prompts_seen.append((run_dir / "prompt.md").read_text())
+                (run_dir / "out" / "board.json").write_text(json.dumps({"items": [
+                    {"ref": "dirac-institute/middle-earth-ztf#12", "status": "Ready", "size": "S"},
+                    {"ref": "dirac-institute/middle-earth-ztf#13", "status": "Blocked"},
+                    {"ref": "dirac-institute/middle-earth-gadget-factory#7", "status": "Ready"}]}))
+            return real(cfg, name=name, run_dir=run_dir, **kw)
+
+        self.sandboxed, self.calls, self.refreshes = [], [], 0
+        gh = protected_github()
+        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
+        gh.open_pulls.return_value = []
+        with mock.patch("factory.containers.run_agent", container), \
+             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
+             mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.open_project", return_value=project), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post"):
+            self.assertTrue(cycle.run(self.cfg))
+        # The sync added #13 before the first pass, and the prompt showed it.
+        self.assertIn("- dirac-institute/middle-earth-ztf#13", prompts_seen[0])
+        self.assertIn("/run/factory/out/board.json", prompts_seen[0])
+        self.assertEqual(project.column("Ready"), ["dirac-institute/middle-earth-ztf#12"])
+        self.assertEqual(project.column("Blocked"), ["dirac-institute/middle-earth-ztf#13"])
+        self.assertEqual(project.column("Backlog"), ["dirac-institute/middle-earth-gadget-factory#7"])
+        self.assertTrue((self.cfg.state() / board.SNAPSHOT).exists())
+
+    def test_unreadable_board_doesnt_stop_the_run(self):
+        self.cfg.project = 7
+        self.sandboxed, self.calls, self.refreshes = [], [], 0
+        gh = protected_github()
+        gh.item.side_effect = lambda repo, n: {"state": "open", "title": "t", "html_url": "u"}
+        gh.open_pulls.return_value = []
+        with mock.patch("factory.containers.run_agent", self.fake_container), \
+             mock.patch("factory.agents.run_in_sandbox", self.fake_sandbox), \
+             mock.patch("factory.cycle.GitHub", return_value=gh), \
+             mock.patch("factory.cycle.open_project", side_effect=board.BoardError("no project")), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post") as post:
+            self.assertTrue(cycle.run(self.cfg))
+        self.assertEqual(len(self.sandboxed), 2)
+        needs = [c[0][1] for c in post.call_args_list if "needs you" in c[0][1]]
+        self.assertEqual(len(needs), 1)               # reported once, not per pass
+        self.assertIn("Projects: Read and write", needs[0])
+
+    def test_scheduled_sync(self):
+        self.cfg.project = 7
+        project = FakeProject([], {r.github: [] for r in self.cfg.repos})
+        project.items[self.cfg.repos[0].github] = [("x", self.cfg.repos[0].github + "#1")]
+        with mock.patch("factory.cycle.open_project", return_value=project), \
+             mock.patch("factory.cycle.GitHub"):
+            cycle.board_sync(self.cfg)
+            self.assertEqual(project.column("Triage"), [self.cfg.repos[0].github + "#1"])
+            # Not while a run holds the lock.
+            with cycle.run_lock(self.cfg):
+                project.items[self.cfg.repos[0].github].append(("y", self.cfg.repos[0].github + "#2"))
+                cycle.board_sync(self.cfg)
+            self.assertEqual(len(project.cards), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
