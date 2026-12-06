@@ -314,7 +314,9 @@ the VM lacks (no data partition, no NFS, no GPU, no other hosts, ...).
   items like any other, costs them knowing verification is weaker, and
   leaves out items that only make sense with what the VM lacks.
 
-Postgres, GPU and DTN are generic. Where a repo's scripts key on the
+Postgres, GPU and DTN are generic, and so is service-example, which
+has no production host at all (factory issue #39): its `not_faithful`
+line says so, and that the sandbox is the only place it runs. Where a repo's scripts key on the
 host's short name or check the service account's ids, the config gives
 those (postgres as `mpg`; DTN as `rohan1`, the host its `deploy.sh` runs
 both the proxy and Globus on, with its real `astro-dtn` ids); the FQDN

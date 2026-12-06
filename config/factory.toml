@@ -152,12 +152,19 @@ svc_gid = 2121734450
 [[repos]]
 name = "middle-earth-service-example"
 github = "dirac-institute/middle-earth-service-example"
-workspace = "vm"
+# Generic: there is no real service-example VM (factory issue #39), so
+# nothing for the sandbox to stand in for. The sandbox IS its environment.
+# It keeps the identity it has always had in the sandbox (made up, but
+# shaped like a real service's), so earlier sessions' notes still match.
+workspace = "generic"
 vm_name = "example"
 fqdn = "example.astro.washington.edu"
 svc_user = "astro-example"
 svc_uid = 1900001
 svc_gid = 2100001
+not_faithful = [
+    "There is no production host: this repo is the template real services are copied from, and this sandbox is the only place it runs. Nobody deploys it after merging, so testing here is all the testing a change gets besides review. Under Not tested here, list what would act differently on a real service VM (the NFS share, a reboot, real certificates, other hosts), for the services that copy it.",
+]
 
 [[repos]]
 name = "middle-earth-ztf"
