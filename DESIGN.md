@@ -332,9 +332,14 @@ the VM lacks (no data partition, no NFS, no GPU, no other hosts, ...).
   items like any other, costs them knowing verification is weaker, and
   leaves out items that only make sense with what the VM lacks.
 
-Postgres is generic for now. GPU, DTN and LSDB stay `none` (LSDB and GPU
-also need a lincc-frameworks token, factory issue #9); making one generic
-is a config change: `workspace = "generic"` and its `not_faithful` list.
+Postgres, GPU and DTN are generic. Where a repo's scripts key on the
+host's short name or check the service account's ids, the config gives
+those (postgres as `mpg`; DTN as `rohan1`, the host its `deploy.sh` runs
+both the proxy and Globus on, with its real `astro-dtn` ids); the FQDN
+stays made up. LSDB stays `none` until there is a token for
+lincc-frameworks (factory issue #9); making a repo generic is a config
+change: `workspace = "generic"` and its `not_faithful` list, read from
+that repo's `init.sh`, `DEPLOY.md` and `SECRETS.md`.
 
 ## Guardrails
 

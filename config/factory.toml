@@ -201,12 +201,42 @@ name = "middle-earth-gpu"
 # The real repo. lincc-frameworks/middle-earth-gpu is a fork that exists only
 # so lincc-frameworks' GitHub Actions runners can run its CI; work happens here.
 github = "dirac-institute/middle-earth-gpu"
-workspace = "none"
+# Generic: the sandbox has no GPU. The identity is the made-up default
+# (gpu.sandbox.test, astro-gpu): the repo reads the service account from
+# /root/VM.set and keys nothing on the hostname.
+workspace = "generic"
+not_faithful = [
+    "No GPU and no NVIDIA driver: init.sh stops at its nvidia-smi check, so the steps after it (container toolkit, CDI spec, persistence mode, the SELinux module, the lock directory, .env) only run if you run them by hand; don't install the driver or toolkit to get past it.",
+    "The runner containers can't start: compose.yaml hands them the GPU as the CDI device nvidia.com/gpu=all, which doesn't exist here. The image still builds (`podman compose build`), and the monitoring service runs on its own (`podman compose up -d --build monitoring`, port 9110).",
+    "The GPU lock and the job hooks (runner/*.sh) can only be exercised outside a real job: run them in a scratch directory with a stand-in `nvidia-smi` script early on PATH that prints what the real one would. Timings and idle checks against real GPU memory can't be seen.",
+    "No runner registrations, and none may be made: register.sh needs an org admin's token, and a runner registered from here would take real jobs from dirac-institute or lincc-frameworks. Nothing exercises the runner group settings, the GPU smoke test workflow or GitHub's job routing.",
+    "The VM has the sandbox's CPUs and memory, not the GPU VM's (vga, an NVIDIA L4), and nothing outside it connects to it: the gadget monitor doesn't poll its metrics port.",
+]
 
 [[repos]]
 name = "idac-uw-dtn"
 github = "dirac-institute/idac-uw-dtn"
-workspace = "none"
+# Generic: no Globus, no host certificates, no shire backend, no other DTNs.
+# The VM takes rohan1's short name, because deploy.sh picks the compose files
+# by `hostname -s` and refuses a host its table doesn't list (rohan1 runs both
+# the xrootd proxy and Globus). The service account is the repo's real one:
+# init.sh creates astro-dtn with exactly these ids (they're in the repo, not
+# secret) and the containers run as that uid. The FQDN stays made up
+# (rohan1.sandbox.test), and init.sh writes it to .env as the host's FQDN.
+workspace = "generic"
+vm_name = "rohan1"
+svc_user = "astro-dtn"
+svc_uid = 1725455
+svc_gid = 2121725455
+not_faithful = [
+    "/service/shire is a local directory, not the NFS share from shire (root_squash): stand-in secrets go there as SECRETS.md lays out, owned by astro-dtn, with dummy contents; init.sh's mount-point checks need `mount --bind /service/shire /service/shire` (for testing only).",
+    "No shire xrootd backend (shire.infiniband:1095): the xrootdfs FUSE units can't mount /mnt/globus/shire and shiren, so init.sh exits at its \"FUSE mounts active\" check (run the sections after it by hand), and verify.sh's backend write round-trip and --gsi-write fail. Never point anything at the real shire.",
+    "No real certificates: no InCommon IGTF host certificate, no VOMS credentials, no Globus deployment key. A self-signed stand-in in hostcert.pem/hostkey.pem lets xrootd load its TLS config; GSI/VOMS authorization, TPC, and any client validating the chain can't be tested.",
+    "No Globus: the GCS container can't register or reach Globus's servers, and must not be set up against the real endpoint (`globus-connect-server node setup` and the like). Check compose.globus.yaml and the gcs-node-init files by reading them, `podman compose config`, and building the image.",
+    "The sandbox's Apache holds ports 80 and 443, which DTN hosts don't run and the GCS container wants for itself (host networking): `systemctl stop httpd` before deploying compose.globus.yaml.",
+    "No DTN networking: no enp5s0/enp6s0 interfaces, no 10G or MTU 9000 storage path, so init.sh warns at its MTU and ring-buffer steps and verify.sh fails those checks; transfer performance and the sysctl tuning's effect can't be measured. No other DTNs (rohan2, rohan3) and no inbound clients, so fail2ban jails and the firewall only see local traffic.",
+    "The repo's docs target Rocky 9 hosts; the sandbox is Rocky 10, so host packages (xrootd-fuse from EPEL, the fuse3 xrootdfs build's dependencies) may differ or be missing. Say in the PR when a host step failed for that reason rather than because of the change.",
+]
 
 # The factory itself. Its tests fake podman, qemu and GitHub, so a container
 # is enough to work on it; the maintainer deploys every change by hand.

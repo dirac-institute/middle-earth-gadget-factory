@@ -102,9 +102,21 @@ class TestPieces(Base):
         self.assertEqual(pg.workspace, "generic")
         self.assertEqual((pg.vm_name, pg.fqdn), ("mpg", "mpg.sandbox.test"))
         self.assertTrue(pg.not_faithful)
-        # Only postgres was switched on.
+        # The others: DTN takes the short name and account its scripts
+        # check (deploy.sh's host table, init.sh's fixed ids); GPU the defaults.
+        dtn = self.cfg.repo("dirac-institute/idac-uw-dtn")
+        self.assertEqual((dtn.workspace, dtn.vm_name, dtn.fqdn), ("generic", "rohan1",
+                                                                  "rohan1.sandbox.test"))
+        self.assertEqual((dtn.svc_user, dtn.svc_uid, dtn.svc_gid),
+                         ("astro-dtn", 1725455, 2121725455))
+        gpu = self.cfg.repo("dirac-institute/middle-earth-gpu")
+        self.assertEqual((gpu.workspace, gpu.vm_name, gpu.fqdn, gpu.svc_user),
+                         ("generic", "gpu", "gpu.sandbox.test", "astro-gpu"))
+        self.assertTrue(any("No GPU" in line for line in gpu.not_faithful))
         self.assertEqual([r.name for r in self.cfg.repos if r.workspace == "generic"],
-                         ["middle-earth-postgres"])
+                         ["middle-earth-postgres", "middle-earth-gpu", "idac-uw-dtn"])
+        # LSDB has no token yet (factory issue #9).
+        self.assertEqual(self.cfg.repo("lincc-frameworks/middle-earth-lsdb").workspace, "none")
 
     def test_reference_workspace(self):
         # A repo with no production host: a sandbox VM whose identity comes
@@ -147,6 +159,15 @@ class TestPieces(Base):
         for repo in self.cfg.repos:
             if repo.workable:
                 self.assertNotRegex(cycle.workspace_prompt(repo), r"@[A-Z_]+@", repo.name)
+        # Every generic repo's coder sees its own list and identity, and the
+        # rule against registering the sandbox with outside services.
+        for repo in self.cfg.repos:
+            if repo.workspace == "generic":
+                text = cycle.workspace_prompt(repo)
+                self.assertIn(f"hostname\n**{repo.vm_name}**", text)
+                self.assertIn("never register this\nVM", text)
+                for line in repo.not_faithful:
+                    self.assertIn(f"- {line}", text)
 
     def test_prioritizer_sees_what_isnt_faithful(self):
         pg = self.cfg.repo("dirac-institute/middle-earth-postgres")
@@ -154,7 +175,7 @@ class TestPieces(Base):
         self.assertTrue(row.startswith("yes: a generic sandbox VM"))
         self.assertIn("Not faithful: ", row)
         self.assertNotIn("|", row)
-        self.assertTrue(cycle.repo_row(self.cfg.repo("dirac-institute/middle-earth-gpu"))
+        self.assertTrue(cycle.repo_row(self.cfg.repo("lincc-frameworks/middle-earth-lsdb"))
                         .startswith("no: "))
 
     def test_show_prompt_for_each_workspace(self):
@@ -354,7 +375,7 @@ class TestRun(Base):
         gh, project = self.github(), self.board()
         self.cfg.max_coding_sessions = 4
         post = self.run_session(gh, project)
-        # The gpu repo has no workspace, so it is skipped; postgres has a
+        # The lsdb repo has no workspace, so it is skipped; postgres has a
         # generic VM, so it isn't. Order is Ready's.
         self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
                                           ("middle-earth-service-example", "coder-2"),
@@ -370,7 +391,7 @@ class TestRun(Base):
         self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Needs review")
         self.assertEqual(project.card("dirac-institute/middle-earth-service-example#5").status,
                          "Blocked")
-        self.assertEqual(project.column("Ready"), ["dirac-institute/middle-earth-gpu#3",
+        self.assertEqual(project.column("Ready"), ["lincc-frameworks/middle-earth-lsdb#3",
                                                    "dirac-institute/middle-earth-gadget-factory#9",
                                                    "dirac-institute/middle-earth-postgres#10"])
         moves = [c for c in project.calls if c[0] == "set" and c[3] == "In progress"]
@@ -563,7 +584,7 @@ class TestRun(Base):
             cycle.run(self.cfg, item="dirac-institute/middle-earth-service-example#5")
         # Repos no coding agent works on aren't checked.
         checked = {c[0][0] for c in gh.branch_rules.call_args_list}
-        self.assertNotIn("lincc-frameworks/middle-earth-gpu", checked)
+        self.assertNotIn("lincc-frameworks/middle-earth-lsdb", checked)
         self.assertIn("dirac-institute/middle-earth-gadget-factory", checked)
         # The unprotected repo gets no session; the other one does.
         self.assertEqual(self.sandboxed, [("middle-earth-service-example", "coder-1")])
@@ -685,7 +706,7 @@ class TestPolicyCheck(Base):
 
 # The prioritizer's ranking in the run tests: (ref, note), best first.
 QUEUE = [("dirac-institute/middle-earth-ztf#12", "first"),
-         ("dirac-institute/middle-earth-gpu#3", "no workspace, must be skipped"),
+         ("lincc-frameworks/middle-earth-lsdb#3", "no workspace, must be skipped"),
          ("dirac-institute/middle-earth-service-example#5", "second"),
          ("dirac-institute/middle-earth-gadget-factory#9", "third, in a container"),
          ("dirac-institute/middle-earth-postgres#10", "fourth, generic VM")]
