@@ -205,13 +205,14 @@ class Meter:
             self.stopped = f"no room in the plan for a {kinds[0]} session: {why}"
         return Check(ok, why, reading)
 
-    def record(self, kind: str, label: str, before: Reading | None, item: str = "") -> None:
-        """After a session: read the usage again, and record the session."""
+    def record(self, kind: str, label: str, before: Reading | None, item: str = "") -> dict | None:
+        """After a session: read the usage again, and record the session.
+        Returns the record (None if there's no usage to record)."""
         if before is None:
-            return
+            return None
         after = self.read()
         if after is None:
-            return
+            return None
         rec = {"run": self.run_id, "label": label, "kind": kind, "item": item,
                "before": asdict(before), "after": asdict(after)}
         if before.ok and after.ok:
@@ -224,6 +225,15 @@ class Meter:
                 f.write(json.dumps(rec) + "\n")
         except OSError as e:
             log.error("couldn't record plan usage: %s", e)
+        return rec
+
+    def run_used(self) -> tuple[float, float] | None:
+        """Percentage points of the 5-hour window and of the week used from
+        the run's first good reading to its last; None without one."""
+        pair = [asdict(r) for r in self.readings if r.ok]
+        if not pair:
+            return None
+        return used(pair, "five_hour"), used(pair, "seven_day")
 
     def summary(self) -> str:
         """The run's usage in a few lines, for the run summary ("" if none)."""
@@ -234,10 +244,9 @@ class Meter:
             lines = [f"Plan usage: {self.readings[-1].describe()}."]
         else:
             first, last = good[0], good[-1]
-            pair = [asdict(r) for r in good]
+            five, week = self.run_used()
             lines = [f"Plan usage: 5-hour window {first.five_hour:g}% → {last.five_hour:g}% "
-                     f"(+{used(pair, 'five_hour'):g}), week {first.seven_day:g}% → "
-                     f"{last.seven_day:g}% (+{used(pair, 'seven_day'):g})."]
+                     f"(+{five:g}), week {first.seven_day:g}% → {last.seven_day:g}% (+{week:g})."]
             per = [f"{r['label']}{' ' + r['item'] if r['item'] else ''} "
                    f"+{r['five_hour_used']:g}" if "five_hour_used" in r
                    else f"{r['label']} ?" for r in self.sessions]

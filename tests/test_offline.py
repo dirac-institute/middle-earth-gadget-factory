@@ -16,8 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from factory import (agents, autonomy, board, config, cycle, prompts, scheduler,  # noqa: E402
-                     usage, workqueue)
+from factory import (accounting, agents, autonomy, board, config, cycle,  # noqa: E402
+                     prompts, scheduler, usage, workqueue)
 from factory.providers.base import SessionResult  # noqa: E402
 
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
@@ -610,6 +610,72 @@ class TestRun(Base):
         post = self.run_session(gh, project)
         self.assertIn("Plan usage: 5-hour window 99%", post.call_args[0][1])
 
+    # ── the run's accounting (factory/accounting.py) ────────────────────────
+
+    def test_run_is_accounted(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 2
+
+        def sandbox(ctx, agent, *, label, prompt, repo, extra_env=None):
+            self.sandboxed.append((repo.name, label))
+            self.plan = plan_reading(self.plan["five_hour"] + 5, self.plan["seven_day"] + 1)
+            s = SessionResult(True, "FACTORY_RESULT: worked", False, turns=40, cost_usd=3.5)
+            return agents.Outcome(s, "worked", ctx.run_dir / f"{label}.jsonl")
+
+        post = self.run_session(gh, project, sandbox=sandbox)
+        runs = accounting.load(self.cfg.state_dir)
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertEqual((run["kind"], run["ended"]), ("session", "ok"))
+        self.assertEqual([s["label"] for s in run["sessions"]],
+                         ["prioritizer-opening", "coder-1", "coder-2", "prioritizer-closing"])
+        coder = run["sessions"][1]
+        # The size is the card's when the session started (the opening pass set it).
+        self.assertEqual({k: coder[k] for k in ("item", "size", "result", "turns", "cost_usd",
+                                                "five_hour_used", "week_used")},
+                         {"item": "dirac-institute/middle-earth-ztf#12", "size": "S",
+                          "result": "worked", "turns": 40, "cost_usd": 3.5,
+                          "five_hour_used": 5.0, "week_used": 1.0})
+        self.assertEqual(run["sessions"][0]["result"], "worked")
+        totals = run["totals"]
+        self.assertEqual((totals["sessions"], totals["coding_sessions"], totals["turns"],
+                          totals["cost_usd"], totals["five_hour_used"], totals["week_used"]),
+                         (4, 2, 80, 7.0, 10.0, 2.0))
+        self.assertEqual(totals["time_limit_minutes"], self.cfg.run_limit_minutes)
+        summary = post.call_args[0][1]
+        self.assertIn("Run totals: 4 agent session(s) (2 coding), 0 of "
+                      f"{self.cfg.run_limit_minutes} minutes, 80 turns, $7.00 at list price, "
+                      "5-hour window +10, week +2.", summary)
+        # The comment on the item says what its session took.
+        first = gh.comment.call_args_list[0][0][2]
+        self.assertIn("It took 0 min, 40 turns, $3.50 at list price, "
+                      "+5 points of the 5-hour window.", first)
+        # The next run's prioritizer sees it, by size.
+        self.prompts = []
+        self.run_session(gh, project, sandbox=sandbox)
+        self.assertIn("| S | 2 | 0 | 3.50 | 5 | worked 2 |", self.prompts[0])
+        self.assertIn("at most 2 coding\nsessions", self.prompts[0])
+        self.assertEqual(len(accounting.load(self.cfg.state_dir)), 2)
+
+    def test_crashed_run_is_still_accounted(self):
+        gh, project = self.github(), self.board()
+
+        def sandbox(ctx, agent, **kw):
+            raise RuntimeError("boom")
+
+        self.run_session(gh, project, sandbox=sandbox)
+        run = accounting.load(self.cfg.state_dir)[-1]
+        self.assertEqual(run["ended"], "crashed")
+        self.assertEqual([s["label"] for s in run["sessions"]], ["prioritizer-opening"])
+
+    def test_login_check_is_not_accounted(self):
+        with mock.patch("factory.containers.run_agent", self.fake_container), \
+             mock.patch("factory.cycle.GitHub", return_value=protected_github()), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post"):
+            cycle.run(self.cfg, "login-check")
+        self.assertEqual(accounting.load(self.cfg.state_dir), [])
+
     def test_missing_secret_aborts_and_notifies(self):
         (self.cfg.secrets_dir / "claude-credentials.json").unlink()
         with mock.patch("factory.cycle.GitHub"), \
@@ -765,6 +831,44 @@ class TestUsage(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "expired"):
             ClaudeCode("1").plan_usage(expired)
         urlopen.assert_not_called()
+
+
+class TestAccounting(unittest.TestCase):
+    """factory/accounting.py's table, and the provider's session numbers."""
+
+    def test_actuals_table(self):
+        def s(size, minutes, cost, five, result="worked", kind="coder"):
+            return {"kind": kind, "size": size, "minutes": minutes, "cost_usd": cost,
+                    "five_hour_used": five, "result": result}
+        runs = [{"sessions": [s("M", 50, 9.0, 20), s("S", 10, 1.0, 3), s("", 5, 1, 1),
+                              s("S", 30, 3.0, None, "needs-input"), s("L", 90, None, 40),
+                              s("S", 1, 1, 1, kind="prioritizer")]},
+                {"sessions": [s("M", 70, 11.0, 30, "no-result"), s("XL", 1, 1, 1)]}]
+        table = accounting.actuals_table(runs)
+        rows = [line for line in table.splitlines() if line.startswith("| ") and "Size" not in line]
+        self.assertEqual(rows, [
+            "| S | 2 | 20 (10–30) | 2.00 (1.00–3.00) | 3 | needs-input 1, worked 1 |",
+            "| M | 2 | 60 (50–70) | 10.00 (9.00–11.00) | 25 (20–30) | no-result 1, worked 1 |",
+            "| L | 1 | 90 | – | 40 | worked 1 |",
+            "| XL | 1 | 1 | 1.00 | 1 | worked 1 |"])
+        self.assertIn("Last 6 coding sessions", table)
+        # Only the last n count.
+        self.assertIn("| XL | 1 |", accounting.actuals_table(runs, n=1))
+        self.assertNotIn("| S |", accounting.actuals_table(runs, n=1))
+        self.assertIn("no sized coding sessions", accounting.actuals_table([]))
+
+    def test_session_numbers_from_the_transcript(self):
+        from factory.providers.claude_code import ClaudeCode
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.jsonl"
+            path.write_text(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                        "result": "x", "num_turns": 12,
+                                        "total_cost_usd": 1.25}) + "\n")
+            got = ClaudeCode("1").read_result(path)
+            self.assertEqual((got.turns, got.cost_usd), (12, 1.25))
+            path.write_text(RESULT.format(json.dumps("x")))
+            got = ClaudeCode("1").read_result(path)
+            self.assertEqual((got.turns, got.cost_usd), (None, None))
 
 
 class TestRulesetCheck(unittest.TestCase):
