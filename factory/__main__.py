@@ -15,8 +15,9 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
     factoryctl sandbox --repo NAME      boot a sandbox VM for a repo and hold it, to
                                         look around by hand (Ctrl-C ends it)
     factoryctl notify "text"            send a Slack message (tests the webhook)
-    factoryctl usage [N]                the Claude plan usage now, and the last N agent
-                                        sessions' (default 14)
+    factoryctl usage [N]                the Claude plan usage now, the last N agent
+                                        sessions' (default 14), and what coding
+                                        sessions took by size
     factoryctl show-prompt AGENT [--workspace vm|generic|container]
                                         print an agent's prompt with sample values
 """
@@ -32,7 +33,7 @@ import time
 # exec without -t, logs): these commands report progress as they go.
 print = functools.partial(print, flush=True)  # noqa: A001
 
-from . import agents, config, containers, cycle, notify, prompts, providers, scheduler, usage
+from . import accounting, agents, config, containers, cycle, notify, prompts, providers, scheduler, usage
 from .sandbox import base_image
 from .secrets import Secrets
 
@@ -139,7 +140,10 @@ def cmd_show_prompt(cfg, args) -> int:
                                      "Needs review, Done",
                             SETTABLE="Triage, Ready, Blocked, Needs review",
                             SIZES="XS, S, M, L, XL",
-                            BOARD_FILE="/run/factory/out/board.json"),
+                            BOARD_FILE="/run/factory/out/board.json",
+                            # The real table, from this factory's records.
+                            ACTUALS=accounting.actuals_table(accounting.load(cfg.state_dir)),
+                            MAX_SESSIONS=str(cfg.max_coding_sessions)),
         "coder": dict(REPO="owner/repo", REPO_NAME="repo",
                       WORKSPACE=cycle.workspace_prompt(_sample_repo(args.workspace)),
                       ITEM_REF="owner/repo#1", ITEM_NUMBER="1", ITEM_KIND="issue",
@@ -188,6 +192,8 @@ def main(argv=None) -> int:
         return 0 if notify.post(Secrets.load(cfg.secrets_dir), args.text) else 1
     if args.cmd == "usage":
         print(usage.report(cfg, providers.get(cfg), Secrets.load(cfg.secrets_dir), args.n))
+        print("\nCoding sessions by size (what the prioritizer is shown):\n")
+        print(accounting.actuals_table(accounting.load(cfg.state_dir)))
         return 0
     handlers = {"check": cmd_check, "login": cmd_login, "prepare": cmd_prepare,
                 "sandbox": cmd_sandbox, "show-prompt": cmd_show_prompt}

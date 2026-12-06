@@ -51,7 +51,7 @@ deploy/factory.sh ctl run-now --prioritize-only
 deploy/factory.sh ctl run-now --item dirac-institute/middle-earth-ztf#12
 deploy/factory.sh ctl sandbox --repo middle-earth-service-example   # a VM to look around in
 deploy/factory.sh ctl notify "hello"        # test Slack
-deploy/factory.sh ctl usage                 # Claude plan usage now, and per recent session
+deploy/factory.sh ctl usage                 # Claude plan usage now, per recent session, and by size
 deploy/factory.sh ctl show-prompt coder     # see what an agent is told
 ```
 
@@ -64,7 +64,9 @@ console) and `prioritizer-*/out/board.json` (the board the prioritizer
 asked for; what the controller did with it is in `run.log`). Runs are
 kept 60 days. `plan-usage.jsonl` in the state directory has the Claude plan
 usage before and after every agent session, kept indefinitely (DESIGN.md,
-"Plan usage").
+"Plan usage"), and `usage.jsonl` a line per run: each session's item, size,
+result, minutes, turns, cost and plan points, and the run's totals (DESIGN.md,
+"Run accounting").
 
 The kanban board is [project 7](https://github.com/orgs/dirac-institute/projects/7)
 (DESIGN.md, "The kanban board"). It is the work queue: coding sessions take
