@@ -14,8 +14,6 @@ CONFIG_DIR = Path(os.environ.get("FACTORY_CONFIG_DIR", FACTORY_ROOT / "config"))
 # Where coding agents work on a repo (`workspace` in [[repos]]).
 WORKSPACES = {
     "vm": "a sandbox VM standing in for the repo's production host",
-    "reference": "a sandbox VM with a made-up identity, as its reference environment: "
-                 "the repo has no production host",
     "generic": "a generic sandbox VM with a stand-in identity, not faithful to production "
                "in the ways listed",
     "container": "the agent container: code and tests only, no host to deploy to",
@@ -45,10 +43,8 @@ class Repo:
         if self.workspace not in WORKSPACES:
             raise ValueError(f"repo {self.name}: workspace must be one of {sorted(WORKSPACES)}, "
                              f"not {self.workspace!r}")
-        if self.workspace in ("vm", "reference") and not (self.vm_name and self.fqdn
-                                                          and self.svc_user):
-            raise ValueError(f"repo {self.name}: a {self.workspace} workspace needs vm_name, "
-                             "fqdn and svc_user")
+        if self.workspace == "vm" and not (self.vm_name and self.fqdn and self.svc_user):
+            raise ValueError(f"repo {self.name}: a vm workspace needs vm_name, fqdn and svc_user")
         if self.workspace == "generic":
             if not self.not_faithful:
                 raise ValueError(f"repo {self.name}: a generic workspace needs a not_faithful list")
@@ -68,8 +64,8 @@ class Repo:
 
     @property
     def in_vm(self) -> bool:
-        """Coding agents work on it in a sandbox VM (faithful, reference or generic)."""
-        return self.workspace in ("vm", "reference", "generic")
+        """Coding agents work on it in a sandbox VM (faithful or generic)."""
+        return self.workspace in ("vm", "generic")
 
 
 @dataclass

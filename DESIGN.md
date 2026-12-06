@@ -60,7 +60,7 @@ in bounds. README.md covers running it.
 |---|---|---|
 | Controller | `factory/`, `images/controller/` | Scheduler, runs, preflight, starting agents, the kanban board, notifications |
 | Agent runtime | `factory/providers/`, `images/agent/` | How an AI agent is logged in, configured and launched |
-| Agent types | `factory/agents.py`, `prompts/` | Roles: `prioritizer` (container), `coder` (the repo's workspace: a sandbox VM, faithful, reference or generic, or a container; `prompts/workspaces/`) |
+| Agent types | `factory/agents.py`, `prompts/` | Roles: `prioritizer` (container), `coder` (the repo's workspace: a sandbox VM, faithful or generic, or a container; `prompts/workspaces/`) |
 | Sandbox VMs | `factory/sandbox/`, `templates/sandbox/` | Throwaway stand-ins for production hosts |
 | Secrets | `factory/secrets.py`, SECRETS.md | Plaintext files on the host; in memory everywhere else |
 | Policy | `config/autonomy.toml` | What agents may decide: merging, deploying |
@@ -105,7 +105,7 @@ A **work session** (nightly):
 3. **Code.** Before each session the controller reads Ready again and
    takes the top card it hasn't tried this run, so a card the maintainer
    drags to the top mid-run is worked next. For each: a fresh workspace for that repo
-   (a sandbox VM for a service repo, faithful, reference or generic; a container for
+   (a sandbox VM for a service repo, faithful or generic; a container for
    the factory's own; none for a `none` repo, whose entries are skipped),
    one coding agent told to work on **that item only**. Its card moves to
    In progress for the session and then on by its result (see "The kanban
@@ -254,9 +254,8 @@ things and try again, and the VM is thrown away afterwards.
   the agent tools. Built once (several minutes), compressed (about 2 GB),
   rebuilt automatically when its inputs change.
 - **Per session** (`templates/sandbox/session-user-data.yaml`): cloud-init
-  makes the VM look like the service's host (or, for a reference or
-  generic repo, a made-up one; see "Reference sandboxes" and "Generic
-  sandboxes"): the same hostname and FQDN
+  makes the VM look like the service's host (or, for a generic repo, a
+  made-up one; see "Generic sandboxes"): the same hostname and FQDN
   (resolving to the VM itself), `/root/VM.set` and the service account,
   `/service/shire` and `/local`, and Apache on 80/443 forwarding to
   `127.0.0.1:8080` as IT's reverse proxy does.
@@ -294,27 +293,10 @@ same versions as the agent container, from the same install script.
 | Inbound internet traffic, real TLS | yes | no |
 | GPUs, Globus, host certificates | per service | none: those repos are `generic` or `none` (below) |
 
-The gadget monitor, service example (see "Reference sandboxes") and ZTF
-archive can be built, deployed and exercised end to end this way. Some parts (gadget-monitor's SSH checks
+The gadget monitor, service example and ZTF archive can be built, deployed
+and exercised end to end this way. Some parts (gadget-monitor's SSH checks
 of other hosts, real backups to NFS) can't be, and agents are told to say
 so in their PRs.
-
-#### Reference sandboxes
-
-Some repos have no production host at all. middle-earth-service-example is
-a template that real services are copied from, and no VM runs it (factory
-issue #39). For those, `workspace = "reference"`: the same sandbox VM with
-a made-up identity from config (`vm_name`, `fqdn`, `svc_user`, ids, as for
-`vm`), and the sandbox is the repo's reference environment, not a stand-in
-for anything.
-
-- The coder's "Where you are" section (`prompts/workspaces/reference.md`)
-  says there is no production host, so what the agent tests in the sandbox
-  is all the testing the change gets apart from review, and asks it to say
-  where a change would behave differently on a real service VM (NFS,
-  reboots, real certificates).
-- The prioritizer sees "no production host" in its table of repos: there
-  is nothing for the maintainer to deploy or verify after a merge.
 
 #### Generic sandboxes
 

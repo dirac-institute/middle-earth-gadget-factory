@@ -113,10 +113,6 @@ selinux = "permissive"
 #   workspace   where coding agents work on it:
 #                 "vm"        a sandbox VM standing in for its production
 #                             host (needs the vm_name ... settings below)
-#                 "reference" the same sandbox VM, for a repo with NO
-#                             production host: the sandbox, with a made-up
-#                             identity, is the environment the repo is meant
-#                             to run in (needs the vm_name ... settings below)
 #                 "generic"   the same sandbox VM, but NOT a faithful stand-in:
 #                             a made-up identity, and the repo's production
 #                             host has things the VM lacks (listed in
@@ -133,7 +129,7 @@ selinux = "permissive"
 #               aren't secret. Copy them from the production host's VM.set
 #               where known; otherwise any consistent values will do, since
 #               nothing in the sandbox is shared with production.
-#               Required for "vm" and "reference". Optional for "generic": by default the
+#               Required for "vm". Optional for "generic": by default the
 #               name without "middle-earth-", <that>.sandbox.test, and
 #               astro-<that> with made-up ids.
 #   not_faithful
@@ -153,12 +149,10 @@ svc_user = "astro-gadget"
 svc_uid = 1734450
 svc_gid = 2121734450
 
-# A template for service VMs, with no VM of its own in production (factory
-# issue #39): its sandbox, under this made-up identity, is where it runs.
 [[repos]]
 name = "middle-earth-service-example"
 github = "dirac-institute/middle-earth-service-example"
-workspace = "reference"
+workspace = "vm"
 vm_name = "example"
 fqdn = "example.astro.washington.edu"
 svc_user = "astro-example"

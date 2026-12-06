@@ -15,7 +15,7 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
     factoryctl sandbox --repo NAME      boot a sandbox VM for a repo and hold it, to
                                         look around by hand (Ctrl-C ends it)
     factoryctl notify "text"            send a Slack message (tests the webhook)
-    factoryctl show-prompt AGENT [--workspace vm|reference|generic|container]
+    factoryctl show-prompt AGENT [--workspace vm|generic|container]
                                         print an agent's prompt with sample values
 """
 from __future__ import annotations
@@ -122,8 +122,7 @@ def cmd_sandbox(cfg, args) -> int:
 def _sample_repo(workspace: str) -> config.Repo:
     """A made-up repo in the given workspace, for show-prompt."""
     vm = dict(vm_name="host", fqdn="host.example.edu", svc_user="astro-host")
-    extra = {"vm": vm, "reference": vm,
-             "generic": dict(not_faithful=["(the repo's not_faithful list)"])}
+    extra = {"vm": vm, "generic": dict(not_faithful=["(the repo's not_faithful list)"])}
     return config.Repo(name="repo", github="owner/repo", workspace=workspace,
                        **extra.get(workspace, {}))
 
@@ -167,8 +166,7 @@ def main(argv=None) -> int:
     p.add_argument("text")
     p = sub.add_parser("show-prompt")
     p.add_argument("agent", choices=sorted(agents.AGENT_TYPES))
-    p.add_argument("--workspace", choices=["vm", "reference", "generic", "container"],
-                   default="vm",
+    p.add_argument("--workspace", choices=["vm", "generic", "container"], default="vm",
                    help="for the coder: which workspace section to show")
     args = parser.parse_args(argv)
 

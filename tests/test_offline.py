@@ -118,34 +118,6 @@ class TestPieces(Base):
         # LSDB has no token yet (factory issue #9).
         self.assertEqual(self.cfg.repo("lincc-frameworks/middle-earth-lsdb").workspace, "none")
 
-    def test_reference_workspace(self):
-        # A repo with no production host: a sandbox VM whose identity comes
-        # from config like a faithful one's, and a prompt saying it is the
-        # reference environment, not a stand-in.
-        with self.assertRaises(ValueError):
-            config.Repo(name="x", github="o/x", workspace="reference")   # no VM identity
-        with self.assertRaises(ValueError):
-            config.Repo(name="x", github="o/x", workspace="reference", vm_name="x",
-                        fqdn="x.test", svc_user="astro-x", not_faithful=["a"])
-        ex = self.cfg.repo("dirac-institute/middle-earth-service-example")
-        self.assertEqual(ex.workspace, "reference")
-        self.assertTrue(ex.workable and ex.in_vm)
-        self.assertEqual((ex.vm_name, ex.svc_user), ("example", "astro-example"))
-        text = cycle.workspace_prompt(ex)
-        self.assertIn("Where you are: a sandbox VM, the reference environment", text)
-        self.assertIn("no production host", text)
-        self.assertIn("example.astro.washington.edu", text)
-        self.assertIn("/root/middle-earth-service-example", text)
-        self.assertNotIn("stand in for", text)
-        self.assertIn("no production host", cycle.repo_row(ex))
-        # Its VM.set has what the repo's init.sh requires: VM, VMUSER and
-        # numeric VMUID/VMGID, matching the account cloud-init creates.
-        data = agents.sandbox_user_data(self.cfg, ex)
-        for line in ("set VM=example", "set VMUSER=astro-example",
-                     f"set VMUID={ex.svc_uid}", f"set VMGID={ex.svc_gid}"):
-            self.assertIn(line, data)
-        self.assertIn(f'useradd, -u, "{ex.svc_uid}", -g, "{ex.svc_gid}", -m, "astro-example"', data)
-
     def test_generic_prompt_lists_what_isnt_faithful(self):
         pg = self.cfg.repo("dirac-institute/middle-earth-postgres")
         text = cycle.workspace_prompt(pg)
@@ -328,8 +300,6 @@ class TestRun(Base):
         if repo.workspace == "generic":
             self.assertIn("Where you are: a generic sandbox VM", prompt)
             self.assertIn(repo.not_faithful[0], prompt)
-        elif repo.workspace == "reference":
-            self.assertIn("Where you are: a sandbox VM, the reference environment", prompt)
         else:
             self.assertIn("Where you are: a sandbox VM", prompt)
         s = SessionResult(True, "done\nFACTORY_RESULT: worked", False)

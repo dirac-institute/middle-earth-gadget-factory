@@ -33,10 +33,6 @@ diff. Keep out of Ready the items that only make sense with what the
 sandbox lacks (the real hardware, data or other hosts), and say why in
 their note.
 
-A repository on a **reference** sandbox VM has no production host: the
-sandbox is where it is meant to run. Testing there is full testing, and
-merging it needs no deployment or verification on a real host.
-
 One of them, @FACTORY_REPO@, is the factory itself: its open issues are
 the factory's backlog. Rank them alongside the service work.
 
