@@ -619,7 +619,15 @@ class TestRun(Base):
         def sandbox(ctx, agent, *, label, prompt, repo, extra_env=None):
             self.sandboxed.append((repo.name, label))
             self.plan = plan_reading(self.plan["five_hour"] + 5, self.plan["seven_day"] + 1)
-            s = SessionResult(True, "FACTORY_RESULT: worked", False, turns=40, cost_usd=3.5)
+            s = SessionResult(True, "FACTORY_RESULT: worked", False, turns=40, cost_usd=3.5,
+                              api_minutes=20.0,
+                              tokens={"input": 1000, "output": 9000, "cache_read": 1_000_000,
+                                      "cache_write": 40_000},
+                              models={"opus": {"input": 1000, "output": 9000,
+                                               "cache_read": 1_000_000, "cache_write": 40_000,
+                                               "cost_usd": 3.5}},
+                              context={"first": 30_000, "peak": 140_000, "window": 200_000,
+                                       "compactions": 1})
             return agents.Outcome(s, "worked", ctx.run_dir / f"{label}.jsonl")
 
         post = self.run_session(gh, project, sandbox=sandbox)
@@ -636,19 +644,30 @@ class TestRun(Base):
                          {"item": "dirac-institute/middle-earth-ztf#12", "size": "S",
                           "result": "worked", "turns": 40, "cost_usd": 3.5,
                           "five_hour_used": 5.0, "week_used": 1.0})
+        self.assertEqual({k: coder[k] for k in ("api_minutes", "context_first", "context_peak",
+                                                "context_window", "compactions")},
+                         {"api_minutes": 20.0, "context_first": 30_000, "context_peak": 140_000,
+                          "context_window": 200_000, "compactions": 1})
+        self.assertEqual(coder["models"]["opus"]["cost_usd"], 3.5)
         self.assertEqual(run["sessions"][0]["result"], "worked")
         totals = run["totals"]
         self.assertEqual((totals["sessions"], totals["coding_sessions"], totals["turns"],
                           totals["cost_usd"], totals["five_hour_used"], totals["week_used"]),
                          (4, 2, 80, 7.0, 10.0, 2.0))
+        self.assertEqual(totals["tokens"], {"input": 2000, "output": 18000,
+                                            "cache_read": 2_000_000, "cache_write": 80_000})
+        self.assertEqual(totals["api_minutes"], 40.0)
         self.assertEqual(totals["time_limit_minutes"], self.cfg.run_limit_minutes)
         summary = post.call_args[0][1]
         self.assertIn("Run totals: 4 agent session(s) (2 coding), 0 of "
-                      f"{self.cfg.run_limit_minutes} minutes, 80 turns, $7.00 at list price, "
+                      f"{self.cfg.run_limit_minutes} minutes, 80 turns, "
+                      "2.1M tokens (2.0M cache reads, 18k output), $7.00 at list price, "
                       "5-hour window +10, week +2.", summary)
         # The comment on the item says what its session took.
         first = gh.comment.call_args_list[0][0][2]
-        self.assertIn("It took 0 min, 40 turns, $3.50 at list price, "
+        self.assertIn("It took 0 min, 40 turns, 1.1M tokens (1.0M cache reads, 9k output), "
+                      "context 30k at the start, 140k at most of 200k, compacted once, "
+                      "$3.50 at list price, "
                       "+5 points of the 5-hour window.", first)
         # The next run's prioritizer sees it, by size.
         self.prompts = []
@@ -869,6 +888,76 @@ class TestAccounting(unittest.TestCase):
             path.write_text(RESULT.format(json.dumps("x")))
             got = ClaudeCode("1").read_result(path)
             self.assertEqual((got.turns, got.cost_usd), (None, None))
+
+
+    def test_tokens_and_context_from_the_transcript(self):
+        from factory.providers.claude_code import ClaudeCode
+
+        def assistant(model, fresh, read, write, parent=None):
+            return {"type": "assistant", "parent_tool_use_id": parent,
+                    "message": {"model": model, "usage": {
+                        "input_tokens": fresh, "cache_read_input_tokens": read,
+                        "cache_creation_input_tokens": write, "output_tokens": 50}}}
+        events = [
+            {"type": "system", "subtype": "init"},
+            assistant("claude-x", 5, 0, 20_000),         # the prompt: 20k
+            assistant("claude-x", 5, 20_000, 60_000),    # 80k
+            assistant("claude-x", 5, 0, 300_000, "toolu_1"),  # a subagent's: not ours
+            assistant("claude-x", 5, 120_000, 30_000),   # the peak: 150k
+            {"type": "system", "subtype": "compact_boundary"},
+            assistant("claude-x", 5, 10_000, 5_000),
+            {"type": "result", "subtype": "success", "is_error": False, "result": "x",
+             "num_turns": 4, "total_cost_usd": 2.0, "duration_api_ms": 90_000,
+             "usage": {"input_tokens": 20, "output_tokens": 200,
+                       "cache_read_input_tokens": 150_000, "cache_creation_input_tokens": 415_000},
+             "modelUsage": {
+                 "claude-x": {"inputTokens": 15, "outputTokens": 150,
+                              "cacheReadInputTokens": 150_000,
+                              "cacheCreationInputTokens": 115_000,
+                              "costUSD": 1.5, "contextWindow": 200_000},
+                 "claude-small": {"inputTokens": 5, "outputTokens": 50, "costUSD": 0.5,
+                                  "contextWindow": 200_000}}},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.jsonl"
+            path.write_text("\n".join(json.dumps(e) for e in events) + "\nnot json\n")
+            got = ClaudeCode("1").read_result(path)
+        self.assertTrue(got.ok)
+        self.assertEqual(got.api_minutes, 1.5)
+        self.assertEqual(got.tokens, {"input": 20, "output": 200, "cache_read": 150_000,
+                                      "cache_write": 415_000})
+        self.assertEqual(got.models["claude-small"], {"input": 5, "output": 50, "cache_read": 0,
+                                                      "cache_write": 0, "cost_usd": 0.5})
+        self.assertEqual(got.context, {"first": 20_005, "peak": 150_005, "window": 200_000,
+                                       "compactions": 1})
+
+    def test_kinds_table(self):
+        def s(kind, label, minutes, total, first, peak, model="m"):
+            return {"kind": kind, "label": label, "minutes": minutes, "api_minutes": minutes / 2,
+                    "tokens": {"input": 0, "output": 1000, "cache_read": total - 1000,
+                               "cache_write": 0},
+                    "models": {model: {"input": 0, "output": 1000, "cache_read": total - 1000,
+                                       "cache_write": 0, "cost_usd": 1.0}},
+                    "context_first": first, "context_peak": peak, "compactions": 0,
+                    "cost_usd": 1.0}
+        runs = [{"sessions": [s("prioritizer", "prioritizer-opening", 10, 2_000_000, 60_000, 150_000),
+                              s("coder", "coder-1", 40, 5_000_000, 20_000, 120_000),
+                              s("prioritizer", "prioritizer-closing", 4, 500_000, 50_000, 80_000)]},
+                {"sessions": [s("prioritizer", "prioritizer-opening", 20, 4_000_000, 70_000, 190_000,
+                                model="small"),
+                              # An old record, from before #44: no tokens.
+                              {"kind": "coder", "label": "coder-1", "minutes": 60}]}]
+        table = accounting.kinds_table(runs)
+        rows = {line.split(" | ")[0]: line for line in table.splitlines() if line.startswith("| ")}
+        self.assertEqual(rows["| prioritizer-opening"],
+                         "| prioritizer-opening | 2 | 15 (10–20) | 8 (5–10) | 3.0M (2.0M–4.0M) | "
+                         "3.0M (2.0M–4.0M) | 1k | 65k (60k–70k) | 170k (150k–190k) | 0 | 1.00 |")
+        self.assertEqual(rows["| coder"],
+                         "| coder | 2 | 50 (40–60) | 20 | 5.0M | 5.0M | 1k | 20k | 120k | 0 | 1.00 |")
+        self.assertIn("| prioritizer-closing | 1 |", table)
+        self.assertEqual(rows["| m"], "| m | 0 | 7.5M | 0 | 3k | 3.00 |")
+        self.assertEqual(rows["| small"], "| small | 0 | 4.0M | 0 | 1k | 1.00 |")
+        self.assertIn("no sessions recorded", accounting.kinds_table([]))
 
 
 class TestRulesetCheck(unittest.TestCase):
