@@ -334,7 +334,7 @@ that repo's `init.sh`, `DEPLOY.md` and `SECRETS.md`.
 | Sandboxes are ephemeral | `snapshot=on` disk; VM killed and session files removed at session end; everything is a child of the controller container | |
 | One agent at a time | Run lock; sessions run sequentially | |
 | Bounded cost | Per-session time limits and max turns; per-run time and session limits; schedule | |
-| Bounded disk | Preflight refuses to start under 15 GB free; one shared base image; VM writes deleted on exit; logs pruned after 60 days | |
+| Bounded disk | Preflight refuses to start under 15 GB free; one shared base image; VM writes deleted on exit; run logs pruned after 60 days, or sooner (oldest first) while they total over 10 GB; state directory size in each run summary | |
 | Least-privilege secrets | Each agent type lists the secrets it gets; only those reach its tmpfs | |
 | Secrets stay in memory | Read at run start; staged on tmpfs (`/dev/shm` in the controller, `/run` in VMs); removed after each session. The one exception: a refreshed Claude login is written back to the secrets directory | |
 | Factory changes are reviewed | The running factory is a built image of the repo; agents can only open PRs, and nothing reaches the running factory until the maintainer merges, rebuilds and restarts | `prompts/workspaces/container.md` |

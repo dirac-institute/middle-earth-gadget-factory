@@ -61,7 +61,10 @@ final summary), `prioritizer-opening.jsonl`, `coder-N.jsonl` and
 transcripts, one JSON event per line), `coder-N.console.log` (the VM's
 console) and `prioritizer-*/out/board.json` (the board the prioritizer
 asked for; what the controller did with it is in `run.log`). Runs are
-kept 60 days.
+kept 60 days, and the oldest are deleted sooner while all runs together
+take more than 10 GB (`KEEP_RUNS_DAYS` and `KEEP_RUNS_GB` in
+`factory/cycle.py`). Each run's Slack summary ends with the state
+directory's size, the runs' share of it, and the free disk.
 
 The kanban board is [project 7](https://github.com/orgs/dirac-institute/projects/7)
 (DESIGN.md, "The kanban board"). It is the work queue: coding sessions take
