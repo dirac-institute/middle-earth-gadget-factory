@@ -151,6 +151,7 @@ class ClaudeCode(Provider):
     def read_result(self, transcript: Path) -> SessionResult:
         result = None
         tail = []
+        context = _Context()
         try:
             for line in transcript.read_text(errors="replace").splitlines():
                 tail = (tail + [line])[-20:]
@@ -158,8 +159,12 @@ class ClaudeCode(Provider):
                     event = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(event, dict) and event.get("type") == "result":
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") == "result":
                     result = event
+                else:
+                    context.see(event)
         except OSError as e:
             return SessionResult(False, "", False, f"no transcript: {e}")
 
@@ -177,6 +182,10 @@ class ClaudeCode(Provider):
                    f"cost_usd={result.get('total_cost_usd')}",
             turns=_number(result.get("num_turns"), int),
             cost_usd=_number(result.get("total_cost_usd"), float),
+            api_minutes=_minutes(result.get("duration_api_ms")),
+            tokens=_tokens(result.get("usage")),
+            models=_models(result.get("modelUsage")),
+            context=context.summary(result.get("modelUsage")),
         )
 
     # ── plan usage ───────────────────────────────────────────────────────────
@@ -206,6 +215,96 @@ def _number(value, kind):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return kind(value)
+
+
+def _minutes(ms):
+    ms = _number(ms, float)
+    return None if ms is None else round(ms / 60000, 2)
+
+
+# The result event's token counts, by the names the factory records them under.
+TOKEN_KEYS = {"input": "input_tokens", "output": "output_tokens",
+              "cache_read": "cache_read_input_tokens",
+              "cache_write": "cache_creation_input_tokens"}
+# The same, as "modelUsage" (per model) spells them.
+MODEL_TOKEN_KEYS = {"input": "inputTokens", "output": "outputTokens",
+                    "cache_read": "cacheReadInputTokens",
+                    "cache_write": "cacheCreationInputTokens"}
+
+
+def _counts(usage, keys) -> dict | None:
+    if not isinstance(usage, dict):
+        return None
+    out = {ours: _number(usage.get(theirs), int) or 0 for ours, theirs in keys.items()}
+    return out if any(_number(usage.get(k), int) is not None for k in keys.values()) else None
+
+
+def _models(model_usage) -> dict | None:
+    """Per model: tokens and cost. A session can use more than one model
+    (Claude Code uses a small one for some background work)."""
+    if not isinstance(model_usage, dict):
+        return None
+    out = {}
+    for model, usage in model_usage.items():
+        counts = _counts(usage, MODEL_TOKEN_KEYS)
+        if counts is not None:
+            out[str(model)] = dict(counts, cost_usd=_number(usage.get("costUSD"), float))
+    return out or None
+
+
+def _tokens(usage) -> dict | None:
+    """The session's tokens. The result event's "usage" holds them."""
+    return _counts(usage, TOKEN_KEYS)
+
+
+class _Context:
+    """How big the main conversation's context got, from the transcript.
+
+    Every model call's input is the whole context so far, so the tokens it
+    sends (new, cache read and cache written) are the context's size then.
+    Calls made by subagents (events with a parent_tool_use_id) have contexts
+    of their own and are left out. Claude Code writes an event when it
+    compacts (summarizes) the conversation to fit.
+    """
+
+    def __init__(self):
+        self.first = self.peak = None
+        self.peak_model = ""
+        self.compactions = 0
+
+    def see(self, event: dict) -> None:
+        if event.get("type") == "system" and event.get("subtype") == "compact_boundary":
+            self.compactions += 1
+            return
+        if event.get("type") != "assistant" or event.get("parent_tool_use_id"):
+            return
+        message = event.get("message")
+        if not isinstance(message, dict):
+            return
+        counts = _counts(message.get("usage"), TOKEN_KEYS)
+        if counts is None:
+            return
+        size = counts["input"] + counts["cache_read"] + counts["cache_write"]
+        if self.first is None:
+            self.first = size
+        if self.peak is None or size > self.peak:
+            self.peak, self.peak_model = size, str(message.get("model") or "")
+
+    def summary(self, model_usage) -> dict | None:
+        if self.peak is None:
+            return None
+        # The limit of the model the peak was on, as modelUsage reports it.
+        # (Matched loosely, in case one name carries a suffix the other lacks.)
+        window = None
+        if isinstance(model_usage, dict) and self.peak_model:
+            for name, usage in model_usage.items():
+                if (isinstance(usage, dict)
+                        and (name.startswith(self.peak_model) or self.peak_model.startswith(name))):
+                    window = _number(usage.get("contextWindow"), int)
+                    if name == self.peak_model:
+                        break
+        return {"first": self.first, "peak": self.peak, "window": window,
+                "compactions": self.compactions}
 
 
 def parse_usage(data) -> dict:

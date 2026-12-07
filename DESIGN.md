@@ -164,7 +164,13 @@ every agent session the controller notes the item, the size its card had
 when the session started, the result, wall-clock minutes (a sandbox VM's
 boot included), turns, the cost Claude Code reports (its list-price
 equivalent, whatever the plan), and the window and week points from "Plan
-usage". At the end of every run that ran a session (aborted and crashed
+usage". Since factory issue #44 it also notes, from the transcript's
+events: minutes spent waiting on the model; tokens (new input, cache
+reads, cache writes, output), in all and per model; and the main
+conversation's context: its size at the first model call (roughly the
+rendered prompt plus Claude Code's own), its peak, the model's limit, and
+how many times Claude Code compacted it to fit. Subagents' calls count
+toward tokens but not the context, which they don't share. At the end of every run that ran a session (aborted and crashed
 ones too), one line goes to `usage.jsonl` in the state directory: the
 sessions, and the run's totals, including how much of its time limit and
 of the 5-hour window it used.
@@ -174,7 +180,10 @@ controller's comment on each item worked ("It took 42 min, 120 turns,
 …"); and a table in the prioritizer's prompt of what the last 30 sized
 coding sessions took, per size (median and range of minutes, cost and
 window points, and their results), so it can calibrate its sizes against
-them. `factoryctl usage` prints the same table.
+them. `factoryctl usage` prints the same table, and one per kind of
+session (each prioritizer pass, and coding sessions) of time, tokens and
+context, with tokens per model: the data for deciding whether the
+prioritizer passes are worth making faster or cheaper.
 
 ### The kanban board
 
