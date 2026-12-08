@@ -36,7 +36,9 @@ What every sandbox VM has:
 @NOT_FAITHFUL@
 
 Also: other hosts (other service VMs, the NFS server, monitoring targets)
-are not reachable as they are from production; there is no inbound
+are not reachable (private and university networks are firewalled off, so
+connections there fail with "No route to host"; the public internet
+works); there is no inbound
 traffic from the internet, and no real certificates. Don't reboot or shut
 down the VM; that ends your session.
 

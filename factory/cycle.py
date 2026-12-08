@@ -17,8 +17,9 @@ Separately, every [schedule] board_sync_minutes, board_sync() adds new open
 issues and PRs to the kanban board (board.py). It is not a run: no agent,
 no preflight, no run directory; it is skipped while a run holds the lock.
 
-Every run starts with the preflight: secrets present, GitHub token works,
-AI login works, enough disk. Anything wrong goes to Slack (once, then a
+Every run starts with the preflight: the egress firewall rules load
+(egress.py), secrets present, GitHub token works, AI login works, enough
+disk. Anything wrong goes to Slack (once, then a
 daily reminder) and stops the run. It also checks that each repo's default
 branch is protected by a ruleset (for repos coding agents work on); a repo
 that isn't is reported the same way, and coding agents skip it, but the
@@ -40,7 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import agents, board, notify, prompts, providers, workqueue
+from . import agents, board, egress, notify, prompts, providers, workqueue
 from .config import WORKSPACES, Config, Repo
 from .github import GitHub, GitHubError, split_ref
 from .sandbox import base_image
@@ -61,6 +62,7 @@ STOP_RESULTS = {"blocked"}
 LOGIN = "claude-login"
 RULESET = "ruleset-"     # + the repo's owner/name
 BOARD = "kanban-board"
+EGRESS = "egress-rules"
 
 # The rules a repo's default branch must have (deploy/github-ruleset-main.json):
 # no deletion, no force-push, changes only by pull request.
@@ -160,6 +162,16 @@ def preflight(ctx: agents.RunContext) -> GitHub:
     def abort(what: str, fix: str, key: str):
         notify.needs_human(secrets, what, fix, key=key)
         raise RunAborted(what)
+
+    # Before any agent starts (the health check below is one): without these
+    # rules agents could reach the host's internal networks.
+    try:
+        egress.apply(cfg.egress)
+    except egress.EgressError as e:
+        abort(f"the sandbox egress rules didn't load, so no agent may run ({e})",
+              "fix config/egress.toml, or check the controller container is privileged "
+              "and has nft (images/controller/Containerfile)", EGRESS)
+    notify.resolved(secrets, EGRESS, "The sandbox egress rules load again.")
 
     try:
         gh = GitHub(secrets.get("github-token"))

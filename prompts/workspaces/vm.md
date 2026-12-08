@@ -31,8 +31,10 @@ What doesn't (stubbed or missing):
   values, as the repo's `SECRETS.md` describes. Never try to get the real
   ones.
 - Other hosts (other service VMs, the NFS server, monitoring targets) are
-  not reachable as they are from production; parts of a service that need
-  them won't work. Don't try to work around that; say so in the PR.
+  not reachable: private and university networks are firewalled off, so
+  connections there fail with "No route to host". Parts of a service that
+  need them won't work. Don't try to work around that; say so in the PR.
+  The public internet (packages, registries, GitHub, documentation) works.
 - No inbound traffic from the internet, no real certificates, no GPUs.
 - Don't reboot or shut down the VM; that ends your session.
 

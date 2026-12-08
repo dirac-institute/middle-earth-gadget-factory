@@ -5,7 +5,9 @@ The VM's network is qemu "user mode" networking: the VM can reach the
 internet (to install packages, pull images, use GitHub and the Claude API),
 and the only way in is an SSH port forwarded to the controller's loopback.
 Because the controller container has its own network namespace, the VM
-can't reach services listening on the VM host's loopback either.
+can't reach services listening on the VM host's loopback either, and the
+firewall rules loaded there (egress.py, config/egress.toml) keep it off
+private and campus networks.
 
 In a normal session the disk is the shared base image opened with
 snapshot=on: qemu sends every write to a temporary file (in the scratch

@@ -65,6 +65,7 @@ in bounds. README.md covers running it.
 | Secrets | `factory/secrets.py`, SECRETS.md | Plaintext files on the host; in memory everywhere else |
 | Policy | `config/autonomy.toml` | What agents may decide: merging, deploying |
 | Config | `config/factory.toml` | Schedule, budgets, repos, VM sizes, versions |
+| Egress | `factory/egress.py`, `config/egress.toml` | Firewall rules keeping agents off internal networks |
 
 ### The controller container
 
@@ -263,12 +264,15 @@ things and try again, and the VM is thrown away afterwards.
   writes changes to a temporary file in the scratch directory and deletes
   it when it exits, even if it is killed. Disk use is the shared base
   image plus whatever the current session writes.
-- **Network.** qemu user-mode networking: outbound to the internet
-  (packages, image registries, GitHub, the Claude API), and inbound only
-  via an SSH port on the controller's loopback. The controller container
-  has its own network namespace, so the VM can't reach services listening
-  on the host's loopback (Grafana, the gadget stack). It can reach the
-  host's public ports like any internet client can.
+- **Network.** qemu user-mode networking: outbound to the public internet
+  (packages, image registries, GitHub, the Claude API, documentation), and
+  inbound only via an SSH port on the controller's loopback. The controller
+  container has its own network namespace, so the VM can't reach services
+  listening on the host's loopback (Grafana, the gadget stack). Firewall
+  rules in that namespace (`factory/egress.py`, from `config/egress.toml`)
+  reject connections to private networks and the university's networks:
+  the production hosts, their NFS servers, and the factory's host itself
+  (see "Guardrails").
 - **Secrets** are piped over SSH into `/run` (a tmpfs) in the VM, never onto
   its disk or into the cloud-init seed.
 
@@ -289,7 +293,7 @@ same versions as the agent container, from the same install script.
 | SELinux, timezone | permissive, America/Los_Angeles | same |
 | Repo checkout | `/root/<repo>` | same |
 | `/service/shire` | NFS share, root_squash, real secrets | empty local dir; agent makes stand-in secrets |
-| Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable as from production |
+| Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable: private and campus networks are firewalled off (`config/egress.toml`) |
 | Inbound internet traffic, real TLS | yes | no |
 | GPUs, Globus, host certificates | per service | none: those repos are `generic` or `none` (below) |
 
@@ -331,6 +335,7 @@ that repo's `init.sh`, `DEPLOY.md` and `SECRETS.md`.
 | Agents don't merge or approve PRs | Two layers, both generated from `config/autonomy.toml`: Claude Code deny rules (`gh pr merge`, ...) and a guard hook run before every shell command that refuses merges by any obvious route (`gh pr merge`, REST `/pulls/N/merge`, GraphQL `mergePullRequest`, auto-merge, `gh pr review --approve`). Not airtight: see "Known gaps" | prompts, and the guard's refusal message |
 | Agents don't deploy to production | No agent has a route or credentials to a production host: coders are in a VM; the prioritizer is in a container with only GitHub/Slack/AI tokens; no host SSH keys exist in either | prompts, from `config/autonomy.toml` |
 | Coding happens in a sandbox | The controller only starts coding agents inside a fresh workspace (a VM, or for the factory repo a container), launched by code, with the agent started inside it | `prompts/workspaces/` |
+| Agents stay off internal networks | nftables rules in the controller container's network namespace, which every VM and agent container connects from, reject private and campus networks listed in `config/egress.toml` (factory issue #10). The public internet stays open, since agents need documentation no list can anticipate. The preflight loads them before any agent starts and stops the run if they don't load | |
 | Sandboxes are ephemeral | `snapshot=on` disk; VM killed and session files removed at session end; everything is a child of the controller container | |
 | One agent at a time | Run lock; sessions run sequentially | |
 | Bounded cost | Per-session time limits and max turns; per-run time and session limits; schedule | |
@@ -358,7 +363,10 @@ Known gaps (each is an issue in the factory repo):
 - The agent can read its own tokens (they're in its environment), so a
   misbehaving agent could misuse them within their permissions. Short-lived,
   narrower tokens (a GitHub App) would shrink that.
-- Sandbox VMs have unrestricted outbound internet.
+- Agents can reach the whole public internet (only internal networks are
+  closed: `config/egress.toml`), so a misbehaving agent could send what it
+  can read anywhere. An allow-list would close that but needs constant
+  upkeep (factory issue #10).
 - All agents post as the maintainer's GitHub account, told apart only by a
   `🤖` marker line.
 - Slack is one-way: the maintainer answers on GitHub.

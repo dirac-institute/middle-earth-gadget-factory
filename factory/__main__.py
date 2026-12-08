@@ -7,8 +7,8 @@ In the controller container (podman exec -it gadget-factory factoryctl ...):
     factoryctl run-now --prioritize-only
     factoryctl run-now --item owner/repo#N
                                         skip prioritization; one coding session on N
-    factoryctl check                    preflight only: secrets, GitHub, AI login, disk,
-                                        rulesets
+    factoryctl check                    preflight only: egress rules, secrets, GitHub,
+                                        AI login, disk, rulesets
     factoryctl login [--sso]            log the factory in to Claude (interactive; needs
                                         `podman exec -it`), and save the login
     factoryctl prepare                  build the agent image and the sandbox base image
@@ -30,7 +30,7 @@ import time
 # exec without -t, logs): these commands report progress as they go.
 print = functools.partial(print, flush=True)  # noqa: A001
 
-from . import agents, config, containers, cycle, notify, prompts, scheduler
+from . import agents, config, containers, cycle, egress, notify, prompts, scheduler
 from .sandbox import base_image
 from .secrets import Secrets
 
@@ -105,6 +105,11 @@ def cmd_sandbox(cfg, args) -> int:
     repo = next((r for r in cfg.repos if r.name == args.repo), None)
     if repo is None or not repo.in_vm:
         print(f"no repo named {args.repo!r} with a sandbox VM workspace")
+        return 1
+    try:
+        egress.apply(cfg.egress)        # as in a run: no VM without the rules
+    except egress.EgressError as e:
+        print(f"not starting a sandbox: {e}")
         return 1
     with agents.open_sandbox(cfg, repo, f"factory-manual-{repo.vm_name}") as vm:
         print("Sandbox is up. From another shell on the host:")

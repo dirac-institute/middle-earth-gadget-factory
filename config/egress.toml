@@ -1,0 +1,57 @@
+# Where sandbox VMs and agent containers may NOT connect to.
+#
+# This file is TOML: `key = value` lines, lists in [ ... ], and `#` starts a
+# comment.
+#
+# How it works: everything an agent runs in (sandbox VMs, agent containers)
+# reaches the network through the controller container's own network
+# namespace. Before each run, the controller loads firewall rules (nftables)
+# into that namespace from this file (factory/egress.py). They reject
+# connections to the addresses in `deny`, except those in `allow`. Everything
+# else (the public internet) stays reachable.
+#
+# Why a deny-list and not an allow-list: coding agents need documentation and
+# other sites nobody can list in advance (factory issue #10), so the public
+# internet stays open. What is closed is the inside: the host's own networks,
+# the university's networks and the production hosts on them. Traffic from a
+# sandbox leaves with the host's address, so without these rules a VM could
+# reach anything the host is trusted to reach (an NFS export to the host,
+# say, holding real secrets).
+#
+# Always allowed, whatever this file says:
+#   - loopback (the controller's SSH connection to each VM goes over it);
+#   - DNS (port 53) to the nameservers in the controller's /etc/resolv.conf,
+#     even when they are inside a denied range (UW's are).
+#
+# Entries are networks in CIDR form ("10.0.0.0/8") or single addresses
+# ("192.0.2.7"), IPv4 or IPv6. Overlapping entries are fine.
+#
+# Changing this file takes effect like any other change to the factory: after
+# merge, rebuild and restart.
+
+deny = [
+    # ── Private and special-use networks (RFC 1918, RFC 6598, link-local) ──
+    # The podman network the controller sits on, the host's LAN, and any
+    # private address a production host or NFS server may have.
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",     # carrier-grade NAT, also used by some campus networks
+    "169.254.0.0/16",    # link-local, including cloud metadata services
+    "fc00::/7",          # IPv6 private (unique local) addresses
+    "fe80::/10",         # IPv6 link-local
+
+    # ── The University of Washington's networks ─────────────────────────────
+    # The production hosts, their NFS servers and monitoring targets, and the
+    # factory's own host are on these. Remove a line (or add an `allow` entry)
+    # if agents turn out to need something here.
+    "128.95.0.0/16",
+    "128.208.0.0/16",
+    "140.142.0.0/16",
+    "2607:4000::/32",
+]
+
+# Exceptions: addresses inside a denied range that agents may still reach.
+# Empty by default. Example:
+#   allow = ["128.95.1.2"]   # a campus package mirror
+allow = []
