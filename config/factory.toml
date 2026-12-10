@@ -87,7 +87,7 @@ post_run_summary = true
 # false: run anyway, but still record and report the usage.
 gate = true
 # Percentage points of the 5-hour window to leave unused.
-five_hour_buffer = 15
+five_hour_buffer = 10
 # Percentage points of the week to leave unused. Larger, because running out
 # of the week locks the maintainer out of Claude for days.
 week_buffer = 30
