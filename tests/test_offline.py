@@ -113,8 +113,16 @@ class TestPieces(Base):
         self.assertEqual((gpu.workspace, gpu.vm_name, gpu.fqdn, gpu.svc_user),
                          ("generic", "gpu", "gpu.sandbox.test", "astro-gpu"))
         self.assertTrue(any("No GPU" in line for line in gpu.not_faithful))
+        # service-example has no production host (issue #39): generic, with
+        # the identity its sandbox always had, and a line saying so.
+        ex = self.cfg.repo("dirac-institute/middle-earth-service-example")
+        self.assertEqual((ex.workspace, ex.vm_name, ex.fqdn, ex.svc_user, ex.svc_uid, ex.svc_gid),
+                         ("generic", "example", "example.astro.washington.edu",
+                          "astro-example", 1900001, 2100001))
+        self.assertTrue(any("no production host" in line for line in ex.not_faithful))
         self.assertEqual([r.name for r in self.cfg.repos if r.workspace == "generic"],
-                         ["middle-earth-postgres", "middle-earth-gpu", "idac-uw-dtn"])
+                         ["middle-earth-service-example", "middle-earth-postgres",
+                          "middle-earth-gpu", "idac-uw-dtn"])
         # LSDB has no token yet (factory issue #9).
         self.assertEqual(self.cfg.repo("lincc-frameworks/middle-earth-lsdb").workspace, "none")
 
