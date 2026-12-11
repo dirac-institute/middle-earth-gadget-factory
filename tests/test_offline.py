@@ -168,6 +168,13 @@ class TestPieces(Base):
                                                              return_value=self.cfg):
                 self.assertEqual(main(["show-prompt", "coder", "--workspace", ws]), 0)
             self.assertIn("## Where you are", out.getvalue())
+        # The prioritizer's prompt, with sample values, also renders in full
+        # (render() raises on a placeholder left unfilled).
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch("factory.config.load",
+                                                         return_value=self.cfg):
+            self.assertEqual(main(["show-prompt", "prioritizer"]), 0)
+        self.assertIn("/run/factory/out/board.json", out.getvalue())
 
     def test_missing_placeholder_is_an_error(self):
         with self.assertRaises(ValueError):

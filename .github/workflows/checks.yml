@@ -1,0 +1,69 @@
+# GitHub Actions workflow: the checks CLAUDE.md asks for before a PR,
+# run by GitHub on every pull request and on every push to main.
+#
+# What it runs is exactly the "Test before opening a PR" list in CLAUDE.md:
+#   1. the offline unit tests (they fake podman, qemu, GitHub and Slack, and
+#      include the prompt dry run: every agent's prompt rendered with
+#      sample values, failing on an unfilled @PLACEHOLDER@);
+#   2. shellcheck on the factory's shell scripts;
+#   3. py_compile on every Python file, to catch syntax errors in files the
+#      tests don't import.
+# If you change that list in CLAUDE.md, change it here too.
+#
+# What it can't run: anything that needs podman, KVM or the factory's
+# secrets (factoryctl check, building the images, booting a sandbox VM).
+# Those need the factory host; see issue #18.
+#
+# A failed check shows as a red X on the PR. It doesn't block merging
+# unless the maintainer makes it a required check on main.
+
+# The name shown in the PR's checks list and the Actions tab.
+name: checks
+
+# "on" says when the workflow runs.
+on:
+  # Every pull request, whatever its base branch (agents sometimes open
+  # PRs stacked on another PR's branch).
+  pull_request:
+  # Every push to main, i.e. every merge, so main's own state is checked.
+  push:
+    branches: [main]
+
+# The token GitHub gives the job may only read the repository: these checks
+# never need to write anything (no comments, no labels, no pushes).
+permissions:
+  contents: read
+
+jobs:
+  # One job, "offline", running the three checks in order on a fresh VM.
+  offline:
+    # The VM image GitHub provides. Ubuntu's runner comes with shellcheck
+    # already installed.
+    runs-on: ubuntu-latest
+    # Stop a stuck run instead of letting it use the default six hours.
+    timeout-minutes: 10
+    steps:
+      # Check out the PR's code. Submodules (service-repositories/) are
+      # left out: nothing here reads them.
+      - uses: actions/checkout@v4
+
+      # Python 3.12 is what the controller image (Rocky Linux 10) has, so
+      # test with the same version.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # PyYAML is optional for the tests: with it, the sandbox cloud-init
+      # test also parses the generated YAML and checks its contents. The
+      # controller itself doesn't need it.
+      - name: Install test extras
+        run: python -m pip install pyyaml
+
+      - name: Offline tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: shellcheck
+        run: shellcheck bin/factoryctl deploy/factory.sh images/agent/install-agent-tools.sh
+
+      - name: py_compile
+        run: python3 -m py_compile factory/*.py factory/*/*.py images/agent/agent-entry.py

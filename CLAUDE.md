@@ -22,7 +22,9 @@ images that run agents against the Middle-earth service repos. Read
   python3 -m py_compile factory/*.py factory/*/*.py images/agent/agent-entry.py
   ```
   The tests are offline (podman, qemu and GitHub are faked). Say in the PR
-  what couldn't be tested that way.
+  what couldn't be tested that way. GitHub Actions runs the same three
+  checks on every PR (`.github/workflows/checks.yml`); keep the two lists
+  the same.
 - Deferred work goes in issues on the factory repo (the prioritizer ranks
   them), not in files here.
 - `service-repositories/` holds read-only submodules of the service repos,
