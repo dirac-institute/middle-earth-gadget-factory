@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -237,6 +238,49 @@ class TestPieces(Base):
                          ("session", "2026-01-02 23:30"))
 
 
+class TestPruneRuns(Base):
+    def make_run(self, name, mb, days_old):
+        d = self.cfg.state("runs", name)
+        # Real bytes, not a sparse file: pruning counts allocated blocks.
+        (d / "run.log").write_bytes(b"x" * int(mb * 1e6))
+        when = time.time() - days_old * 86400
+        os.utime(d, (when, when))
+        return d
+
+    def test_prunes_by_age_then_size(self):
+        ancient = self.make_run("ancient", 0.1, cycle.KEEP_RUNS_DAYS + 1)
+        old = self.make_run("old", 1, 3)
+        mid = self.make_run("mid", 1, 2)
+        new = self.make_run("new", 1, 1)
+        now = self.make_run("now", 1, 0)
+        # The four recent runs take about 4 MB; a cap of 2.5 MB keeps the
+        # current run and the newest other one.
+        with mock.patch.object(cycle, "KEEP_RUNS_GB", 0.0025):
+            cycle.prune_runs(self.cfg, keep=now)
+        self.assertEqual([d.exists() for d in (ancient, old, mid, new, now)],
+                         [False, False, False, True, True])
+        # The current run is kept even when it alone is over the cap.
+        with mock.patch.object(cycle, "KEEP_RUNS_GB", 0.0001):
+            cycle.prune_runs(self.cfg, keep=now)
+        self.assertEqual(sorted(d.name for d in self.cfg.state("runs").iterdir()), ["now"])
+
+    def test_under_the_cap_only_age_counts(self):
+        old = self.make_run("old", 0.1, cycle.KEEP_RUNS_DAYS + 1)
+        recent = self.make_run("recent", 0.1, cycle.KEEP_RUNS_DAYS - 1)
+        now = self.make_run("now", 0, 0)
+        cycle.prune_runs(self.cfg, keep=now)
+        self.assertFalse(old.exists())
+        self.assertTrue(recent.exists() and now.exists())
+
+    def test_disk_line(self):
+        self.make_run("a", 1, 0)
+        with mock.patch("factory.cycle.base_image.free_gb", return_value=42.0):
+            line = cycle.disk_line(self.cfg)
+        self.assertIn("runs: 0.0 GB in 1,", line)
+        self.assertIn("42 GB free", line)
+        self.assertGreaterEqual(cycle.disk_bytes(self.cfg.state_dir), 1_000_000)
+
+
 class TestGuard(Base):
     """The pre-command guard built from config/autonomy.toml."""
 
@@ -411,6 +455,7 @@ class TestRun(Base):
         self.assertIn("moved to Needs review", gh.comment.call_args_list[0][0][2])
         gh.set_issue_body.assert_not_called()
         self.assertIn("4 coding session(s)", post.call_args[0][1])
+        self.assertRegex(post.call_args[0][1], r"State directory: [0-9.]+ GB \(runs: [0-9.]+ GB in 1,")
         # Each refreshed login was saved back, the previous one kept aside.
         secrets_dir = self.cfg.secrets_dir
         saved = json.loads((secrets_dir / "claude-credentials.json").read_text())

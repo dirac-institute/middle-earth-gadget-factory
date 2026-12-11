@@ -33,6 +33,7 @@ import contextlib
 import fcntl
 import fnmatch
 import logging
+import os
 import re
 import shutil
 import time
@@ -52,6 +53,9 @@ log = logging.getLogger(__name__)
 KINDS = ("session", "prioritize", "login-check")
 MIN_FREE_GB = 15        # don't start without this much free disk under state_dir
 KEEP_RUNS_DAYS = 60
+# Runs are also pruned, oldest first, while together they take more than
+# this. (Only runs/: the base image and the scratch space aren't run records.)
+KEEP_RUNS_GB = 10
 # Coding session results after which the run stops: the problem is in the
 # environment, so later sessions would fail the same way.
 STOP_RESULTS = {"blocked"}
@@ -107,7 +111,7 @@ def run(cfg: Config, kind: str = "session", *, item: str | None = None) -> bool:
         ctx = None
         try:
             log.info("run %s starting", run_id)
-            _prune_old_runs(cfg)
+            prune_runs(cfg, keep=run_dir)
             ctx = new_context(cfg, run_dir)
             gh = preflight(ctx)
             if kind == "login-check":
@@ -144,11 +148,42 @@ def run(cfg: Config, kind: str = "session", *, item: str | None = None) -> bool:
     return True
 
 
-def _prune_old_runs(cfg: Config) -> None:
+def prune_runs(cfg: Config, keep: Path) -> None:
+    """Delete runs older than KEEP_RUNS_DAYS, then the oldest while they
+    total more than KEEP_RUNS_GB. `keep` (the run starting now) is never deleted."""
     cutoff = time.time() - KEEP_RUNS_DAYS * 86400
-    for d in cfg.state("runs").iterdir():
-        if d.is_dir() and d.stat().st_mtime < cutoff:
-            shutil.rmtree(d, ignore_errors=True)
+    runs = sorted((d for d in cfg.state("runs").iterdir() if d.is_dir() and d != keep),
+                  key=lambda d: d.stat().st_mtime)
+    sizes = {d: disk_bytes(d) for d in runs}
+    total = sum(sizes.values()) + disk_bytes(keep)
+    for d in runs:
+        if d.stat().st_mtime >= cutoff and total <= KEEP_RUNS_GB * 1e9:
+            break
+        shutil.rmtree(d, ignore_errors=True)
+        total -= sizes[d]
+        log.info("pruned run %s (%.1f MB)", d.name, sizes[d] / 1e6)
+
+
+def disk_bytes(path: Path) -> int:
+    """Disk space used under `path`: allocated blocks, so a sparse image counts
+    only what it holds. Symlinks aren't followed; files that vanish are skipped."""
+    total = 0
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+def disk_line(cfg: Config) -> str:
+    """The state directory's size, for the run summary."""
+    runs = [d for d in cfg.state("runs").iterdir() if d.is_dir()]
+    return (f"State directory: {disk_bytes(cfg.state_dir) / 1e9:.1f} GB "
+            f"(runs: {sum(disk_bytes(d) for d in runs) / 1e9:.1f} GB in {len(runs)}, "
+            f"kept up to {KEEP_RUNS_GB} GB and {KEEP_RUNS_DAYS} days); "
+            f"{base_image.free_gb(cfg.state_dir):.0f} GB free.")
 
 
 # ── preflight ─────────────────────────────────────────────────────────────────
@@ -671,6 +706,7 @@ def summarize(ctx: agents.RunContext, run_id: str, results: list[tuple]) -> None
     lines = [f"Factory run {run_id}: {len(results)} coding session(s)."]
     if results:
         lines.append(describe_results(results))
+    lines.append(disk_line(ctx.cfg))
     text = "\n".join(lines)
     log.info("%s", text)
     if ctx.cfg.post_run_summary:
