@@ -596,6 +596,8 @@ class TestRun(Base):
     def test_gate_stops_coding_when_the_window_fills(self):
         gh, project = self.github(), self.board()
         self.cfg.max_coding_sessions = 6
+        # Pinned so the arithmetic below doesn't follow config/factory.toml.
+        self.cfg.usage_five_hour_buffer = 15
         self.plan = plan_reading(30, 20)
 
         def sandbox(ctx, agent, *, label, prompt, repo, extra_env=None):
@@ -625,6 +627,7 @@ class TestRun(Base):
     def test_gate_learns_from_recorded_sessions(self):
         gh, project = self.github(), self.board()
         self.cfg.max_coding_sessions = 1
+        self.cfg.usage_five_hour_buffer = 15    # pinned, as above
         self.cfg.state()
         old = {"kind": "coder", "label": "coder-1", "five_hour_used": 45.0, "week_used": 1.0}
         (self.cfg.state_dir / usage.RECORD).write_text(json.dumps(old) + "\n" + "not json\n")
