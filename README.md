@@ -18,6 +18,7 @@ and open pull requests for the maintainer to review, merge and deploy.
 | `deploy/factory.sh` | Build, start, stop the factory container (the on/off switch) |
 | `config/factory.toml` | Schedule, budgets, repos, sandbox sizes, versions |
 | `config/autonomy.toml` | What agents may decide (merging, deploying): the only place it's written |
+| `config/egress.toml` | Networks agents may not connect to (private and campus); the rest of the internet is open |
 | `prompts/` | Agent prompts: `common.md` plus one per agent type |
 | `factory/` | The controller (Python): `cycle.py` is a run, `agents.py` the agent types |
 | `factory/providers/` | The AI runtime (Claude Code) behind a replaceable interface |
@@ -44,7 +45,7 @@ deploy/factory.sh logs        # the scheduler's log
 Commands inside the container go through `deploy/factory.sh ctl ...`:
 
 ```bash
-deploy/factory.sh ctl check                 # secrets, GitHub, AI login, disk
+deploy/factory.sh ctl check                 # egress rules, secrets, GitHub, AI login, disk
 deploy/factory.sh ctl login                 # log the factory in to Claude again (SECRETS.md)
 deploy/factory.sh ctl prepare               # build the agent image and the sandbox base image now
 deploy/factory.sh ctl run-now               # a work session now
@@ -74,6 +75,17 @@ directory holds `board-snapshot.json` (the board as the factory last left
 it), `board-overrides.json` (your moves it is holding to) and
 `board-notes.json` (the prioritizer's notes on the cards). Deleting the
 first two makes the next pass start fresh, with no overrides.
+
+Agents can't connect to the networks in `config/egress.toml` (private
+ranges, the university's networks): such a connection fails at once with
+"No route to host". To see the rules and how often each has been hit:
+
+```bash
+podman exec gadget-factory nft list table inet gadget_factory_egress
+```
+
+If an agent needs something inside those ranges, add it to `allow` there
+(a change to the factory, by PR).
 
 Follow a session while it runs:
 

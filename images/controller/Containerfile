@@ -20,10 +20,12 @@
 FROM quay.io/rockylinux/rockylinux:10
 
 # qemu-kvm-core provides /usr/libexec/qemu-kvm; qemu-img makes and converts
-# VM disk images.
+# VM disk images. nftables provides `nft`, which loads the firewall rules
+# that keep agents off internal networks (config/egress.toml); they apply
+# only inside this container's own network namespace, not to the host.
 RUN dnf install -y epel-release \
  && dnf install -y python3 qemu-kvm-core qemu-img xorriso openssh-clients \
-        podman fuse-overlayfs git procps-ng \
+        podman fuse-overlayfs git procps-ng nftables \
  && dnf clean all
 
 # Settings for running podman inside this container. Comments are in the files.
