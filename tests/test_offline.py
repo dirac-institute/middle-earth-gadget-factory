@@ -63,14 +63,17 @@ class TestPieces(Base):
         self.assertIn("Bash(gh pr merge:*)", autonomy.deny_rules(self.cfg.autonomy))
         self.assertIn("Edit(**/config/autonomy.toml)", autonomy.deny_rules(self.cfg.autonomy))
         p = prompts.render(self.cfg, "coder", REPO="o/r", REPO_NAME="r", ITEM_REF="o/r#1",
-                           WORKSPACE=prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h"),
+                           WORKSPACE=prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h",
+                                                    SVC_USER="astro-r"),
                            ITEM_NUMBER="1", ITEM_KIND="issue", ITEM_TITLE="@NOT_A_PLACEHOLDER@",
                            ITEM_URL="u", ITEM_NOTE="n", ITEM_BLOCKERS="none")
         self.assertIn(text, p)
         self.assertIn("@NOT_A_PLACEHOLDER@", p)
 
     def test_workspace_fragments_fill_completely(self):
-        vm = prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h.example.edu")
+        vm = prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h.example.edu",
+                              SVC_USER="astro-r")
+        self.assertIn("runuser -u astro-r", vm)
         self.assertIn("h.example.edu", vm)
         box = prompts.fragment("workspaces/container", REPO_NAME="r")
         self.assertIn("/work/r", box)
@@ -185,6 +188,11 @@ class TestPieces(Base):
         for repo in [r for r in self.cfg.repos if r.in_vm]:
             text = agents.sandbox_user_data(self.cfg, repo).replace("@SSH_PUBKEY@", "ssh-ed25519 AAAA k")
             self.assertEqual(re.findall(r"@[A-Z_]+@", text), [], repo.name)
+            # /service/shire is an NFS mount with root_squash, as on production
+            # (factory issue #11), not a plain directory.
+            self.assertRegex(text, r"/srv/nfs/shire 127\.0\.0\.1\([^)]*\broot_squash\b")
+            self.assertNotIn("no_root_squash", text)
+            self.assertRegex(text, r"127\.0\.0\.1:/srv/nfs/shire /service/shire nfs ")
             try:
                 import yaml
             except ImportError:
@@ -196,6 +204,15 @@ class TestPieces(Base):
             self.assertIn("ProxyPass", files["/etc/httpd/conf.d/zz-sandbox-host.conf"])
             self.assertNotIn("<VirtualHost", files["/etc/httpd/conf.d/ssl.conf"])
             self.assertIn("setenforce 0", str(data["runcmd"]))
+            fstab = next(f for f in data["write_files"] if f["path"] == "/etc/fstab")
+            self.assertTrue(fstab["append"])
+            runcmd = [list(map(str, c)) for c in data["runcmd"]]
+            # Ownership is set on the server side, before mounting: root
+            # can't chown through root_squash.
+            chown = runcmd.index(["chown", f"{repo.svc_user}:{repo.svc_user}", "/srv/nfs/shire"])
+            self.assertLess(chown, runcmd.index(["mount", "/service/shire"]))
+            self.assertLess(runcmd.index(["systemctl", "enable", "--now", "nfs-server"]),
+                            runcmd.index(["mount", "/service/shire"]))
 
     def test_queue_from_board(self):
         cards = [card(1, "Triage"), card(2, "Ready"), card(3, "Ready", state="CLOSED"),

@@ -58,6 +58,29 @@ write_files:
     content: |
 @HTTPD_SSL_CONF@
 
+  # The NFS export standing in for production's share (see runcmd below).
+  # Format: DIRECTORY CLIENT(OPTIONS). Only this VM's own loopback address
+  # may mount it. root_squash (also NFS's default, written out to make the
+  # point) maps root on the client to the "nobody" user, as production's
+  # NFS server does; rw lets the service account write; sync and
+  # no_subtree_check are the usual safe settings.
+  - path: /etc/exports.d/shire.exports
+    permissions: "0644"
+    content: |
+      /srv/nfs/shire 127.0.0.1(rw,sync,root_squash,no_subtree_check)
+
+  # Mount that export at /service/shire at boot, as production mounts its
+  # share. Fields: what to mount, where, filesystem type, options, and two
+  # zeros (no dump backups, no fsck). _netdev tells systemd it needs the
+  # network; x-systemd.requires makes systemd start the NFS server first
+  # (on production the server is another machine, already running).
+  # 127.0.0.1, not "localhost", because localhost may resolve to the IPv6
+  # address ::1, which the export above doesn't allow.
+  - path: /etc/fstab
+    append: true
+    content: |
+      127.0.0.1:/srv/nfs/shire /service/shire nfs defaults,_netdev,x-systemd.requires=nfs-server.service 0 0
+
   - path: /etc/motd
     permissions: "0644"
     content: |
@@ -73,12 +96,25 @@ runcmd:
   # The service account, as IT creates it on production.
   - [groupadd, -g, "@SVC_GID@", "@SVC_USER@"]
   - [useradd, -u, "@SVC_UID@", -g, "@SVC_GID@", -m, "@SVC_USER@"]
-  # Production mounts the service's NFS share here (secrets and data, owned
-  # by the service account, mode 700). The sandbox has an empty local
-  # directory instead; agents create stand-in secrets as SECRETS.md describes.
-  - [mkdir, -p, /service/shire, /local]
-  - [chown, "@SVC_USER@:@SVC_USER@", /service/shire]
-  - [chmod, "700", /service/shire]
+  # Production mounts the service's NFS share at /service/shire (secrets and
+  # data, owned by the service account, mode 700), exported with root_squash:
+  # root on the VM is treated as "nobody" there, so it can't read or write
+  # the service account's files. The sandbox reproduces that with an NFS
+  # server inside the VM itself, exporting a local directory (/srv/nfs/shire,
+  # set up here as production's share is) with the same root_squash, mounted
+  # back over the loopback address. The export and mount lines are written
+  # under write_files above.
+  - [mkdir, -p, /srv/nfs/shire, /service/shire, /local]
+  # Ownership and mode are set on the server's side, before mounting: once
+  # it is mounted, root can't chown it (that's root_squash at work).
+  - [chown, "@SVC_USER@:@SVC_USER@", /srv/nfs/shire]
+  - [chmod, "700", /srv/nfs/shire]
+  # Start the NFS server (it reads /etc/exports.d/), now and after reboots.
+  - [systemctl, enable, --now, nfs-server]
+  # Mount the share using its line in /etc/fstab. If this fails,
+  # /service/shire is left an empty root-owned directory, which `findmnt
+  # /service/shire` shows (the coder's prompt says to check).
+  - [mount, /service/shire]
   # A self-signed certificate for the service's name, where production has
   # its real one. (Rocky only makes one by itself when the stock ssl.conf,
   # replaced above, asks for it.)
