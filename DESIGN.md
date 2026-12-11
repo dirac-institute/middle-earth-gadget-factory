@@ -171,7 +171,7 @@ cards in Ready, top first.
   | `worked` | Blocked if labelled so; Needs review if labelled so or it has an open PR; else Ready (more to do) |
   | `needs-input` | Blocked or Needs review, as labelled; Blocked if neither |
   | `nothing-to-do` | Blocked or Needs review, as labelled; else Triage, to be judged again |
-  | `blocked`, a timeout, a failed sandbox | Ready, where the prioritizer re-ranks it |
+  | `blocked`, a timeout, an idle stop, a failed sandbox | Ready, where the prioritizer re-ranks it |
 
   A card the maintainer moved during the session is left where they put
   it. The controller comments the result, and where the card went, on the
@@ -367,7 +367,9 @@ Known gaps (each is an issue in the factory repo):
   `🤖` marker line.
 - Slack is one-way: the maintainer answers on GitHub.
 - There is no plan-usage budget yet, only time, turn and session limits
-  (the nightly agent's `usage.py` should be ported).
+  (the nightly agent's `usage.py` should be ported), and an idle limit: a
+  session whose transcript gets no new events for `idle_minutes` is
+  stopped early and ends `idle` (`factory/watch.py`).
 
 ## Changing the factory
 
@@ -392,7 +394,8 @@ call from `factory/cycle.py`.
 - **`claude -p` (headless) rather than background sessions.** Each session
   is a subprocess with a time limit and a JSON transcript. The nightly
   agent's `claude --bg` sessions needed idle polling and one-time interactive
-  setup. The cost: you can't attach to a running session. You can follow
+  setup; here the controller only watches the transcript grow, and stops a
+  session that goes quiet. The cost: you can't attach to a running session. You can follow
   the transcript, and use `factoryctl sandbox` to poke at a VM yourself.
 - **Podman inside the controller container**, rather than giving it the
   host's podman socket, so agent containers can't outlive it and the host's

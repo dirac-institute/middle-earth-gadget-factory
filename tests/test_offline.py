@@ -7,6 +7,7 @@ safe to run anywhere (including on the production host).
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from factory import agents, autonomy, board, config, cycle, prompts, scheduler, workqueue  # noqa: E402
+from factory import agents, autonomy, board, config, cycle, prompts, scheduler, watch, workqueue  # noqa: E402
 from factory.providers.base import SessionResult  # noqa: E402
 
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
@@ -292,7 +293,7 @@ class TestRun(Base):
     """A whole run, with each outside system replaced by a fake."""
 
     def fake_container(self, cfg, *, name, run_dir, secrets_dir, transcript, timeout_s,
-                       state_dir=None, interactive_argv=None):
+                       idle_s=0, state_dir=None, interactive_argv=None):
         spec = json.loads((run_dir / "launch.json").read_text())
         # Secrets are on a tmpfs directory and only the ones asked for.
         self.assertTrue(str(secrets_dir).startswith("/dev/shm/"))
@@ -461,6 +462,31 @@ class TestRun(Base):
                       gh.comment.call_args_list[-1][0][2])
         self.assertIn("4 coding session(s)", post.call_args[0][1])
 
+    def test_idle_session_is_stopped_and_its_card_goes_back_to_ready(self):
+        gh, project = self.github(), self.board()
+        limits = {}
+
+        def container(cfg, *, name, transcript, timeout_s, idle_s=0, **kw):
+            limits[name] = idle_s
+            if name.startswith("factory-coder-"):
+                transcript.write_text('{"type":"system"}\n')     # then nothing more
+                return watch.IDLE
+            return self.fake_container(cfg, name=name, transcript=transcript,
+                                       timeout_s=timeout_s, idle_s=idle_s, **kw)
+
+        self.run_session(gh, project, container=container)
+        # Each agent's idle limit comes from its config (30 minutes as shipped);
+        # the health check has none.
+        self.assertEqual(limits["factory-prioritizer-opening"], 30 * 60)
+        coder = [n for n in limits if n.startswith("factory-coder-")]
+        self.assertEqual([limits[n] for n in coder], [30 * 60])
+        self.assertEqual(limits["factory-health-check"], 0)
+        self.assertEqual(project.card("dirac-institute/middle-earth-gadget-factory#9").status,
+                         "Ready")
+        said = [c[0][2] for c in gh.comment.call_args_list
+                if c[0][1] == 9 and "ended **idle**" in c[0][2]]
+        self.assertEqual(len(said), 1)
+
     def test_card_moved_during_a_session_is_left_alone(self):
         gh, project = self.github(), self.board()
         self.cfg.max_coding_sessions = 1
@@ -621,6 +647,52 @@ class TestRun(Base):
             cycle.run(self.cfg, "login-check")
         self.assertEqual((self.cfg.secrets_dir / "claude-credentials.json").read_text(), before)
 
+
+
+class TestWatch(unittest.TestCase):
+    """watch.wait with real (tiny) child processes in place of agent sessions."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.transcript = Path(self.tmp.name) / "t.jsonl"
+        self.stopped = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_child(self, code, **limits):
+        """Run python code with stdout to the transcript, as a session is run."""
+        with open(self.transcript, "wb") as out:
+            proc = subprocess.Popen([sys.executable, "-u", "-c", code], stdout=out)
+
+            def stop():
+                self.stopped += 1
+                proc.kill()
+            return watch.wait(proc, self.transcript, stop=stop, poll_s=0.05, **limits)
+
+    def test_finished_session_returns_its_status(self):
+        self.assertEqual(self.run_child("print('hi'); raise SystemExit(3)",
+                                        timeout_s=30, idle_s=10), 3)
+        self.assertEqual(self.stopped, 0)
+
+    def test_quiet_session_is_stopped_as_idle(self):
+        self.assertEqual(self.run_child("import time; print('start'); time.sleep(30)",
+                                        timeout_s=30, idle_s=0.5), watch.IDLE)
+        self.assertEqual(self.stopped, 1)
+
+    def test_session_still_writing_is_not_idle(self):
+        # Output every 0.1s for 1.5s: never quiet for the 0.5s idle limit.
+        code = "import time\nfor i in range(15):\n    print(i); time.sleep(0.1)"
+        self.assertEqual(self.run_child(code, timeout_s=30, idle_s=0.5), 0)
+        self.assertEqual(self.stopped, 0)
+
+    def test_busy_session_hits_the_time_limit(self):
+        code = "import time\nwhile True:\n    print('x'); time.sleep(0.05)"
+        self.assertEqual(self.run_child(code, timeout_s=0.5, idle_s=10), watch.TIMEOUT)
+        self.assertEqual(self.stopped, 1)
+
+    def test_idle_check_off(self):
+        self.assertEqual(self.run_child("import time; time.sleep(0.5)", timeout_s=30, idle_s=0), 0)
 
 
 class TestRulesetCheck(unittest.TestCase):
@@ -940,7 +1012,7 @@ class TestBoard(Base):
         self.assertEqual(rc("needs-input", set(), True), "Blocked")
         self.assertEqual(rc("nothing-to-do", set(), False), "Triage")
         self.assertEqual(rc("nothing-to-do", {"blocked"}, False), "Blocked")
-        for failed in ("blocked", "timeout", "no-result", "sandbox-failed"):
+        for failed in ("blocked", "timeout", "idle", "no-result", "sandbox-failed"):
             self.assertEqual(rc(failed, {"blocked"}, True), "Ready")
 
     def test_notes(self):

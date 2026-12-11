@@ -76,15 +76,22 @@ provider = "claude-code"
 # Pinned, so an update is a reviewed change: bump it here and redeploy.
 claude_code_version = "2.1.336"
 
+# Limits for each agent's sessions. A session is stopped when it reaches
+# max_turns, or runs time_limit_minutes in all, or its transcript gets no new
+# events for idle_minutes (stuck: a hung command, a lost connection). Keep
+# idle_minutes well above 10, the longest one command may run without
+# output. 0 turns the idle check off. Default 30.
 [agents.prioritizer]
 model = "opus"
 max_turns = 200
 time_limit_minutes = 45
+idle_minutes = 30
 
 [agents.coder]
 model = "opus"
 max_turns = 600
 time_limit_minutes = 120
+idle_minutes = 30
 
 [sandbox]
 # Upstream cloud image the sandbox base image is built from. Same OS release
