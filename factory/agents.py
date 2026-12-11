@@ -72,7 +72,7 @@ class Outcome:
     session: SessionResult
     result: str              # the FACTORY_RESULT value, "" if missing
     transcript: Path
-    timed_out: bool = False
+    stopped: str = ""        # watch.TIMEOUT or watch.IDLE if the controller stopped it
 
 
 def _launch_spec(ctx: RunContext, agent: AgentType, settings: AgentSettings, *,
@@ -121,14 +121,19 @@ def collect_credentials(ctx: RunContext, read) -> None:
                                ctx.provider.refresh_instructions(), key="login-write-back")
 
 
-def _outcome(ctx: RunContext, transcript: Path, timed_out: bool) -> Outcome:
+def _outcome(ctx: RunContext, transcript: Path, status: int | str) -> Outcome:
     session = ctx.provider.read_result(transcript)
     found = RESULT_LINE.findall(session.text)
-    return Outcome(session, found[-1] if found else "", transcript, timed_out)
+    return Outcome(session, found[-1] if found else "", transcript,
+                   status if isinstance(status, str) else "")
 
 
 def _time_limit_s(ctx: RunContext, settings: AgentSettings) -> int:
     return int(max(60, min(settings.time_limit_minutes, ctx.minutes_left()) * 60))
+
+
+def _idle_limit_s(settings: AgentSettings) -> int:
+    return int(settings.idle_minutes * 60)
 
 
 def run_in_container(ctx: RunContext, agent: AgentType, *, label: str, prompt: str,
@@ -142,19 +147,19 @@ def run_in_container(ctx: RunContext, agent: AgentType, *, label: str, prompt: s
     (agent_dir / "prompt.md").write_text(prompt)
     transcript = ctx.run_dir / f"{label}.jsonl"
     status = _container_session(ctx, label, agent_dir, names, transcript,
-                                _time_limit_s(ctx, settings))
-    return _outcome(ctx, transcript, status is None)
+                                _time_limit_s(ctx, settings), _idle_limit_s(settings))
+    return _outcome(ctx, transcript, status)
 
 
 def _container_session(ctx: RunContext, label: str, agent_dir: Path, names: list[str],
-                       transcript: Path, timeout_s: int) -> int | None:
+                       transcript: Path, timeout_s: int, idle_s: int = 0) -> int | str:
     """Run one agent container session, then collect its refreshed login."""
     state = ctx.provider.state_dir
     with ctx.secrets.on_tmpfs(names) as secrets_dir, \
             tempfile.TemporaryDirectory(prefix="factory-state-", dir="/dev/shm") as keep:
         status = containers.run_agent(ctx.cfg, name=f"factory-{label}", run_dir=agent_dir,
                                       secrets_dir=secrets_dir, transcript=transcript,
-                                      timeout_s=timeout_s, state_dir=(Path(keep), f"/root/{state}"))
+                                      timeout_s=timeout_s, idle_s=idle_s, state_dir=(Path(keep), f"/root/{state}"))
 
         def read(rel: str) -> str | None:
             # rel is under $HOME (/root); the state directory is mounted from `keep`.
@@ -210,13 +215,14 @@ def run_in_sandbox(ctx: RunContext, agent: AgentType, *, label: str, prompt: str
         for name, value in ctx.secrets.subset(names).items():
             vm.put(value.encode(), f"/run/factory-secrets/{name}")
         status = vm.run_streaming("python3 /run/factory/agent-entry.py run /run/factory/launch.json",
-                                  transcript, timeout_s=_time_limit_s(ctx, settings))
+                                  transcript, timeout_s=_time_limit_s(ctx, settings),
+                                  idle_s=_idle_limit_s(settings))
 
         def read(rel: str) -> str | None:
             r = vm.ssh(f"cat /root/{rel}", check=False, timeout=60)
             return r.stdout if r.returncode == 0 else None
         collect_credentials(ctx, read)
-    return _outcome(ctx, transcript, status is None)
+    return _outcome(ctx, transcript, status)
 
 
 def health_check(ctx: RunContext) -> SessionResult:

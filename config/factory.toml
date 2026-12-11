@@ -89,15 +89,22 @@ provider = "claude-code"
 # Pinned, so an update is a reviewed change: bump it here and redeploy.
 claude_code_version = "2.1.336"
 
+# Limits for each agent's sessions. A session is stopped when it reaches
+# max_turns, or runs time_limit_minutes in all, or its transcript gets no new
+# events for idle_minutes (stuck: a hung command, a lost connection). Keep
+# idle_minutes well above 10, the longest one command may run without
+# output. 0 turns the idle check off. Default 30.
 [agents.prioritizer]
 model = "opus"
 max_turns = 200
 time_limit_minutes = 45
+idle_minutes = 30
 
 [agents.coder]
 model = "opus"
 max_turns = 600
 time_limit_minutes = 120
+idle_minutes = 30
 
 [sandbox]
 # Upstream cloud image the sandbox base image is built from. Same OS release
@@ -165,12 +172,19 @@ svc_gid = 2121734450
 [[repos]]
 name = "middle-earth-service-example"
 github = "dirac-institute/middle-earth-service-example"
-workspace = "vm"
+# Generic: there is no real service-example VM (factory issue #39), so
+# nothing for the sandbox to stand in for. The sandbox IS its environment.
+# It keeps the identity it has always had in the sandbox (made up, but
+# shaped like a real service's), so earlier sessions' notes still match.
+workspace = "generic"
 vm_name = "example"
 fqdn = "example.astro.washington.edu"
 svc_user = "astro-example"
 svc_uid = 1900001
 svc_gid = 2100001
+not_faithful = [
+    "There is no production host: this repo is the template real services are copied from, and this sandbox is the only place it runs. Nobody deploys it after merging, so testing here is all the testing a change gets besides review. Under Not tested here, list what would act differently on a real service VM (the NFS share, a reboot, real certificates, other hosts), for the services that copy it.",
+]
 
 [[repos]]
 name = "middle-earth-ztf"
@@ -197,8 +211,8 @@ workspace = "generic"
 vm_name = "mpg"
 not_faithful = [
     "/data is a directory on the root disk, not the separate data partition: init.sh refuses to go on unless it is a mount point (`mount --bind /data /data` makes it one, for testing only).",
-    "/service/shire is a local directory, not the NFS share (root_squash, off-VM): init.sh's mount-point check needs the same bind-mount trick, and backups land on the VM's own disk.",
-    "No NFS or other network mounts at all, so boot ordering against remote filesystems (remote-fs.target) can't be seen in action; check the unit files and `systemctl show` output instead of a reboot.",
+    "/service/shire is an NFS mount with root_squash like production's, but served by the VM itself over loopback, so backups land on the VM's own disk and a slow or unreachable NFS server can't be seen.",
+    "Rebooting ends the session, so boot ordering against remote filesystems (remote-fs.target, the /service/shire mount) can't be seen in action; check the unit files and `systemctl show` output instead of a reboot.",
     "The VM has the sandbox's CPU and memory, not mpg's, and no real database or backup history: restore and restore-test paths only work against data you create here.",
     "Nothing outside the VM connects to it: no clients on port 5432, and the gadget monitor doesn't poll its metrics ports.",
 ]
@@ -208,12 +222,42 @@ name = "middle-earth-gpu"
 # The real repo. lincc-frameworks/middle-earth-gpu is a fork that exists only
 # so lincc-frameworks' GitHub Actions runners can run its CI; work happens here.
 github = "dirac-institute/middle-earth-gpu"
-workspace = "none"
+# Generic: the sandbox has no GPU. The identity is the made-up default
+# (gpu.sandbox.test, astro-gpu): the repo reads the service account from
+# /root/VM.set and keys nothing on the hostname.
+workspace = "generic"
+not_faithful = [
+    "No GPU and no NVIDIA driver: init.sh stops at its nvidia-smi check, so the steps after it (container toolkit, CDI spec, persistence mode, the SELinux module, the lock directory, .env) only run if you run them by hand; don't install the driver or toolkit to get past it.",
+    "The runner containers can't start: compose.yaml hands them the GPU as the CDI device nvidia.com/gpu=all, which doesn't exist here. The image still builds (`podman compose build`), and the monitoring service runs on its own (`podman compose up -d --build monitoring`, port 9110).",
+    "The GPU lock and the job hooks (runner/*.sh) can only be exercised outside a real job: run them in a scratch directory with a stand-in `nvidia-smi` script early on PATH that prints what the real one would. Timings and idle checks against real GPU memory can't be seen.",
+    "No runner registrations, and none may be made: register.sh needs an org admin's token, and a runner registered from here would take real jobs from dirac-institute or lincc-frameworks. Nothing exercises the runner group settings, the GPU smoke test workflow or GitHub's job routing.",
+    "The VM has the sandbox's CPUs and memory, not the GPU VM's (vga, an NVIDIA L4), and nothing outside it connects to it: the gadget monitor doesn't poll its metrics port.",
+]
 
 [[repos]]
 name = "idac-uw-dtn"
 github = "dirac-institute/idac-uw-dtn"
-workspace = "none"
+# Generic: no Globus, no host certificates, no shire backend, no other DTNs.
+# The VM takes rohan1's short name, because deploy.sh picks the compose files
+# by `hostname -s` and refuses a host its table doesn't list (rohan1 runs both
+# the xrootd proxy and Globus). The service account is the repo's real one:
+# init.sh creates astro-dtn with exactly these ids (they're in the repo, not
+# secret) and the containers run as that uid. The FQDN stays made up
+# (rohan1.sandbox.test), and init.sh writes it to .env as the host's FQDN.
+workspace = "generic"
+vm_name = "rohan1"
+svc_user = "astro-dtn"
+svc_uid = 1725455
+svc_gid = 2121725455
+not_faithful = [
+    "/service/shire is an NFS mount with root_squash like the share from shire, but served by the VM itself and empty: stand-in secrets go there as SECRETS.md lays out, written as astro-dtn, with dummy contents.",
+    "No shire xrootd backend (shire.infiniband:1095): the xrootdfs FUSE units can't mount /mnt/globus/shire and shiren, so init.sh exits at its \"FUSE mounts active\" check (run the sections after it by hand), and verify.sh's backend write round-trip and --gsi-write fail. Never point anything at the real shire.",
+    "No real certificates: no InCommon IGTF host certificate, no VOMS credentials, no Globus deployment key. A self-signed stand-in in hostcert.pem/hostkey.pem lets xrootd load its TLS config; GSI/VOMS authorization, TPC, and any client validating the chain can't be tested.",
+    "No Globus: the GCS container can't register or reach Globus's servers, and must not be set up against the real endpoint (`globus-connect-server node setup` and the like). Check compose.globus.yaml and the gcs-node-init files by reading them, `podman compose config`, and building the image.",
+    "The sandbox's Apache holds ports 80 and 443, which DTN hosts don't run and the GCS container wants for itself (host networking): `systemctl stop httpd` before deploying compose.globus.yaml.",
+    "No DTN networking: no enp5s0/enp6s0 interfaces, no 10G or MTU 9000 storage path, so init.sh warns at its MTU and ring-buffer steps and verify.sh fails those checks; transfer performance and the sysctl tuning's effect can't be measured. No other DTNs (rohan2, rohan3) and no inbound clients, so fail2ban jails and the firewall only see local traffic.",
+    "The repo's docs target Rocky 9 hosts; the sandbox is Rocky 10, so host packages (xrootd-fuse from EPEL, the fuse3 xrootdfs build's dependencies) may differ or be missing. Say in the PR when a host step failed for that reason rather than because of the change.",
+]
 
 # The factory itself. Its tests fake podman, qemu and GitHub, so a container
 # is enough to work on it; the maintainer deploys every change by hand.
