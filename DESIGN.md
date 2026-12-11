@@ -194,7 +194,7 @@ cards in Ready, top first.
   | `worked` | Blocked if labelled so; Needs review if labelled so or it has an open PR; else Ready (more to do) |
   | `needs-input` | Blocked or Needs review, as labelled; Blocked if neither |
   | `nothing-to-do` | Blocked or Needs review, as labelled; else Triage, to be judged again |
-  | `blocked`, a timeout, a failed sandbox | Ready, where the prioritizer re-ranks it |
+  | `blocked`, a timeout, an idle stop, a failed sandbox | Ready, where the prioritizer re-ranks it |
 
   A card the maintainer moved during the session is left where they put
   it. The controller comments the result, and where the card went, on the
@@ -273,14 +273,16 @@ things and try again, and the VM is thrown away afterwards.
 
 - **Base image** (`factory/sandbox/base_image.py`): Rocky Linux 10
   GenericCloud (the production OS), plus what production hosts have
-  installed (podman, podman-compose, Apache with mod_ssl, NFS client) and
+  installed (podman, podman-compose, Apache with mod_ssl, NFS client and
+  server) and
   the agent tools. Built once (several minutes), compressed (about 2 GB),
   rebuilt automatically when its inputs change.
 - **Per session** (`templates/sandbox/session-user-data.yaml`): cloud-init
   makes the VM look like the service's host (or, for a generic repo, a
   made-up one; see "Generic sandboxes"): the same hostname and FQDN
   (resolving to the VM itself), `/root/VM.set` and the service account,
-  `/service/shire` and `/local`, and Apache on 80/443 forwarding to
+  `/service/shire` (an NFS mount with root_squash, served from the VM
+  itself) and `/local`, and Apache on 80/443 forwarding to
   `127.0.0.1:8080` as IT's reverse proxy does.
 - **Throwaway disk.** The base image is opened with `snapshot=on`: qemu
   writes changes to a temporary file in the scratch directory and deletes
@@ -311,7 +313,7 @@ same versions as the agent container, from the same install script.
 | Reverse proxy | Apache, Let's Encrypt cert (mod_md), PACS `ssl.conf` | Apache, self-signed cert, the same `ssl.conf` |
 | SELinux, timezone | permissive, America/Los_Angeles | same |
 | Repo checkout | `/root/<repo>` | same |
-| `/service/shire` | NFS share, root_squash, real secrets | empty local dir; agent makes stand-in secrets |
+| `/service/shire` | NFS share, root_squash, real secrets | NFS mount, root_squash, served by the VM itself over loopback; empty: agent makes stand-in secrets as the service account |
 | Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable as from production |
 | Inbound internet traffic, real TLS | yes | no |
 | GPUs, Globus, host certificates | per service | none: those repos are `generic` or `none` (below) |
@@ -337,9 +339,16 @@ the VM lacks (no data partition, no NFS, no GPU, no other hosts, ...).
   items like any other, costs them knowing verification is weaker, and
   leaves out items that only make sense with what the VM lacks.
 
-Postgres is generic for now. GPU, DTN and LSDB stay `none` (LSDB and GPU
-also need a lincc-frameworks token, factory issue #9); making one generic
-is a config change: `workspace = "generic"` and its `not_faithful` list.
+Postgres, GPU and DTN are generic, and so is service-example, which
+has no production host at all (factory issue #39): its `not_faithful`
+line says so, and that the sandbox is the only place it runs. Where a repo's scripts key on the
+host's short name or check the service account's ids, the config gives
+those (postgres as `mpg`; DTN as `rohan1`, the host its `deploy.sh` runs
+both the proxy and Globus on, with its real `astro-dtn` ids); the FQDN
+stays made up. LSDB stays `none` until there is a token for
+lincc-frameworks (factory issue #9); making a repo generic is a config
+change: `workspace = "generic"` and its `not_faithful` list, read from
+that repo's `init.sh`, `DEPLOY.md` and `SECRETS.md`.
 
 ## Guardrails
 
@@ -407,7 +416,8 @@ call from `factory/cycle.py`.
 - **`claude -p` (headless) rather than background sessions.** Each session
   is a subprocess with a time limit and a JSON transcript. The nightly
   agent's `claude --bg` sessions needed idle polling and one-time interactive
-  setup. The cost: you can't attach to a running session. You can follow
+  setup; here the controller only watches the transcript grow, and stops a
+  session that goes quiet. The cost: you can't attach to a running session. You can follow
   the transcript, and use `factoryctl sandbox` to poke at a VM yourself.
 - **Podman inside the controller container**, rather than giving it the
   host's podman socket, so agent containers can't outlive it and the host's

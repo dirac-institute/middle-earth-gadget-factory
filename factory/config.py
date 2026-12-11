@@ -73,6 +73,8 @@ class AgentSettings:
     model: str = ""
     max_turns: int = 200
     time_limit_minutes: int = 60
+    # Stop a session whose transcript hasn't grown for this long; 0: never.
+    idle_minutes: int = 30
 
 
 @dataclass

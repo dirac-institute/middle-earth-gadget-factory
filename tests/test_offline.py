@@ -7,6 +7,7 @@ safe to run anywhere (including on the production host).
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from factory import (agents, autonomy, board, config, cycle, prompts, scheduler,  # noqa: E402
-                     usage, workqueue)
+                     usage, watch, workqueue)
 from factory.providers.base import SessionResult  # noqa: E402
 
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
@@ -82,14 +83,17 @@ class TestPieces(Base):
         self.assertIn("Bash(gh pr merge:*)", autonomy.deny_rules(self.cfg.autonomy))
         self.assertIn("Edit(**/config/autonomy.toml)", autonomy.deny_rules(self.cfg.autonomy))
         p = prompts.render(self.cfg, "coder", REPO="o/r", REPO_NAME="r", ITEM_REF="o/r#1",
-                           WORKSPACE=prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h"),
+                           WORKSPACE=prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h",
+                                                    SVC_USER="astro-r"),
                            ITEM_NUMBER="1", ITEM_KIND="issue", ITEM_TITLE="@NOT_A_PLACEHOLDER@",
                            ITEM_URL="u", ITEM_NOTE="n", ITEM_BLOCKERS="none")
         self.assertIn(text, p)
         self.assertIn("@NOT_A_PLACEHOLDER@", p)
 
     def test_workspace_fragments_fill_completely(self):
-        vm = prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h.example.edu")
+        vm = prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h.example.edu",
+                              SVC_USER="astro-r")
+        self.assertIn("runuser -u astro-r", vm)
         self.assertIn("h.example.edu", vm)
         box = prompts.fragment("workspaces/container", REPO_NAME="r")
         self.assertIn("/work/r", box)
@@ -121,9 +125,29 @@ class TestPieces(Base):
         self.assertEqual(pg.workspace, "generic")
         self.assertEqual((pg.vm_name, pg.fqdn), ("mpg", "mpg.sandbox.test"))
         self.assertTrue(pg.not_faithful)
-        # Only postgres was switched on.
+        # The others: DTN takes the short name and account its scripts
+        # check (deploy.sh's host table, init.sh's fixed ids); GPU the defaults.
+        dtn = self.cfg.repo("dirac-institute/idac-uw-dtn")
+        self.assertEqual((dtn.workspace, dtn.vm_name, dtn.fqdn), ("generic", "rohan1",
+                                                                  "rohan1.sandbox.test"))
+        self.assertEqual((dtn.svc_user, dtn.svc_uid, dtn.svc_gid),
+                         ("astro-dtn", 1725455, 2121725455))
+        gpu = self.cfg.repo("dirac-institute/middle-earth-gpu")
+        self.assertEqual((gpu.workspace, gpu.vm_name, gpu.fqdn, gpu.svc_user),
+                         ("generic", "gpu", "gpu.sandbox.test", "astro-gpu"))
+        self.assertTrue(any("No GPU" in line for line in gpu.not_faithful))
+        # service-example has no production host (issue #39): generic, with
+        # the identity its sandbox always had, and a line saying so.
+        ex = self.cfg.repo("dirac-institute/middle-earth-service-example")
+        self.assertEqual((ex.workspace, ex.vm_name, ex.fqdn, ex.svc_user, ex.svc_uid, ex.svc_gid),
+                         ("generic", "example", "example.astro.washington.edu",
+                          "astro-example", 1900001, 2100001))
+        self.assertTrue(any("no production host" in line for line in ex.not_faithful))
         self.assertEqual([r.name for r in self.cfg.repos if r.workspace == "generic"],
-                         ["middle-earth-postgres"])
+                         ["middle-earth-service-example", "middle-earth-postgres",
+                          "middle-earth-gpu", "idac-uw-dtn"])
+        # LSDB has no token yet (factory issue #9).
+        self.assertEqual(self.cfg.repo("lincc-frameworks/middle-earth-lsdb").workspace, "none")
 
     def test_generic_prompt_lists_what_isnt_faithful(self):
         pg = self.cfg.repo("dirac-institute/middle-earth-postgres")
@@ -138,6 +162,15 @@ class TestPieces(Base):
         for repo in self.cfg.repos:
             if repo.workable:
                 self.assertNotRegex(cycle.workspace_prompt(repo), r"@[A-Z_]+@", repo.name)
+        # Every generic repo's coder sees its own list and identity, and the
+        # rule against registering the sandbox with outside services.
+        for repo in self.cfg.repos:
+            if repo.workspace == "generic":
+                text = cycle.workspace_prompt(repo)
+                self.assertIn(f"hostname\n**{repo.vm_name}**", text)
+                self.assertIn("never register this\nVM", text)
+                for line in repo.not_faithful:
+                    self.assertIn(f"- {line}", text)
 
     def test_prioritizer_sees_what_isnt_faithful(self):
         pg = self.cfg.repo("dirac-institute/middle-earth-postgres")
@@ -145,7 +178,7 @@ class TestPieces(Base):
         self.assertTrue(row.startswith("yes: a generic sandbox VM"))
         self.assertIn("Not faithful: ", row)
         self.assertNotIn("|", row)
-        self.assertTrue(cycle.repo_row(self.cfg.repo("dirac-institute/middle-earth-gpu"))
+        self.assertTrue(cycle.repo_row(self.cfg.repo("lincc-frameworks/middle-earth-lsdb"))
                         .startswith("no: "))
 
     def test_show_prompt_for_each_workspace(self):
@@ -158,6 +191,13 @@ class TestPieces(Base):
                                                              return_value=self.cfg):
                 self.assertEqual(main(["show-prompt", "coder", "--workspace", ws]), 0)
             self.assertIn("## Where you are", out.getvalue())
+        # The prioritizer's prompt, with sample values, also renders in full
+        # (render() raises on a placeholder left unfilled).
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch("factory.config.load",
+                                                         return_value=self.cfg):
+            self.assertEqual(main(["show-prompt", "prioritizer"]), 0)
+        self.assertIn("/run/factory/out/board.json", out.getvalue())
 
     def test_missing_placeholder_is_an_error(self):
         with self.assertRaises(ValueError):
@@ -168,6 +208,11 @@ class TestPieces(Base):
         for repo in [r for r in self.cfg.repos if r.in_vm]:
             text = agents.sandbox_user_data(self.cfg, repo).replace("@SSH_PUBKEY@", "ssh-ed25519 AAAA k")
             self.assertEqual(re.findall(r"@[A-Z_]+@", text), [], repo.name)
+            # /service/shire is an NFS mount with root_squash, as on production
+            # (factory issue #11), not a plain directory.
+            self.assertRegex(text, r"/srv/nfs/shire 127\.0\.0\.1\([^)]*\broot_squash\b")
+            self.assertNotIn("no_root_squash", text)
+            self.assertRegex(text, r"127\.0\.0\.1:/srv/nfs/shire /service/shire nfs ")
             try:
                 import yaml
             except ImportError:
@@ -179,6 +224,15 @@ class TestPieces(Base):
             self.assertIn("ProxyPass", files["/etc/httpd/conf.d/zz-sandbox-host.conf"])
             self.assertNotIn("<VirtualHost", files["/etc/httpd/conf.d/ssl.conf"])
             self.assertIn("setenforce 0", str(data["runcmd"]))
+            fstab = next(f for f in data["write_files"] if f["path"] == "/etc/fstab")
+            self.assertTrue(fstab["append"])
+            runcmd = [list(map(str, c)) for c in data["runcmd"]]
+            # Ownership is set on the server side, before mounting: root
+            # can't chown through root_squash.
+            chown = runcmd.index(["chown", f"{repo.svc_user}:{repo.svc_user}", "/srv/nfs/shire"])
+            self.assertLess(chown, runcmd.index(["mount", "/service/shire"]))
+            self.assertLess(runcmd.index(["systemctl", "enable", "--now", "nfs-server"]),
+                            runcmd.index(["mount", "/service/shire"]))
 
     def test_queue_from_board(self):
         cards = [card(1, "Triage"), card(2, "Ready"), card(3, "Ready", state="CLOSED"),
@@ -258,7 +312,7 @@ class TestRun(Base):
     """A whole run, with each outside system replaced by a fake."""
 
     def fake_container(self, cfg, *, name, run_dir, secrets_dir, transcript, timeout_s,
-                       state_dir=None, interactive_argv=None):
+                       idle_s=0, state_dir=None, interactive_argv=None):
         spec = json.loads((run_dir / "launch.json").read_text())
         # Secrets are on a tmpfs directory and only the ones asked for.
         self.assertTrue(str(secrets_dir).startswith("/dev/shm/"))
@@ -343,7 +397,7 @@ class TestRun(Base):
         gh, project = self.github(), self.board()
         self.cfg.max_coding_sessions = 4
         post = self.run_session(gh, project)
-        # The gpu repo has no workspace, so it is skipped; postgres has a
+        # The lsdb repo has no workspace, so it is skipped; postgres has a
         # generic VM, so it isn't. Order is Ready's.
         self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
                                           ("middle-earth-service-example", "coder-2"),
@@ -359,7 +413,7 @@ class TestRun(Base):
         self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Needs review")
         self.assertEqual(project.card("dirac-institute/middle-earth-service-example#5").status,
                          "Blocked")
-        self.assertEqual(project.column("Ready"), ["dirac-institute/middle-earth-gpu#3",
+        self.assertEqual(project.column("Ready"), ["lincc-frameworks/middle-earth-lsdb#3",
                                                    "dirac-institute/middle-earth-gadget-factory#9",
                                                    "dirac-institute/middle-earth-postgres#10"])
         moves = [c for c in project.calls if c[0] == "set" and c[3] == "In progress"]
@@ -426,6 +480,31 @@ class TestRun(Base):
         self.assertIn("ended **blocked**. Its card was moved to Ready",
                       gh.comment.call_args_list[-1][0][2])
         self.assertIn("4 coding session(s)", post.call_args[0][1])
+
+    def test_idle_session_is_stopped_and_its_card_goes_back_to_ready(self):
+        gh, project = self.github(), self.board()
+        limits = {}
+
+        def container(cfg, *, name, transcript, timeout_s, idle_s=0, **kw):
+            limits[name] = idle_s
+            if name.startswith("factory-coder-"):
+                transcript.write_text('{"type":"system"}\n')     # then nothing more
+                return watch.IDLE
+            return self.fake_container(cfg, name=name, transcript=transcript,
+                                       timeout_s=timeout_s, idle_s=idle_s, **kw)
+
+        self.run_session(gh, project, container=container)
+        # Each agent's idle limit comes from its config (30 minutes as shipped);
+        # the health check has none.
+        self.assertEqual(limits["factory-prioritizer-opening"], 30 * 60)
+        coder = [n for n in limits if n.startswith("factory-coder-")]
+        self.assertEqual([limits[n] for n in coder], [30 * 60])
+        self.assertEqual(limits["factory-health-check"], 0)
+        self.assertEqual(project.card("dirac-institute/middle-earth-gadget-factory#9").status,
+                         "Ready")
+        said = [c[0][2] for c in gh.comment.call_args_list
+                if c[0][1] == 9 and "ended **idle**" in c[0][2]]
+        self.assertEqual(len(said), 1)
 
     def test_card_moved_during_a_session_is_left_alone(self):
         gh, project = self.github(), self.board()
@@ -669,7 +748,7 @@ class TestRun(Base):
             cycle.run(self.cfg, item="dirac-institute/middle-earth-service-example#5")
         # Repos no coding agent works on aren't checked.
         checked = {c[0][0] for c in gh.branch_rules.call_args_list}
-        self.assertNotIn("lincc-frameworks/middle-earth-gpu", checked)
+        self.assertNotIn("lincc-frameworks/middle-earth-lsdb", checked)
         self.assertIn("dirac-institute/middle-earth-gadget-factory", checked)
         # The unprotected repo gets no session; the other one does.
         self.assertEqual(self.sandboxed, [("middle-earth-service-example", "coder-1")])
@@ -767,6 +846,52 @@ class TestUsage(unittest.TestCase):
         urlopen.assert_not_called()
 
 
+class TestWatch(unittest.TestCase):
+    """watch.wait with real (tiny) child processes in place of agent sessions."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.transcript = Path(self.tmp.name) / "t.jsonl"
+        self.stopped = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_child(self, code, **limits):
+        """Run python code with stdout to the transcript, as a session is run."""
+        with open(self.transcript, "wb") as out:
+            proc = subprocess.Popen([sys.executable, "-u", "-c", code], stdout=out)
+
+            def stop():
+                self.stopped += 1
+                proc.kill()
+            return watch.wait(proc, self.transcript, stop=stop, poll_s=0.05, **limits)
+
+    def test_finished_session_returns_its_status(self):
+        self.assertEqual(self.run_child("print('hi'); raise SystemExit(3)",
+                                        timeout_s=30, idle_s=10), 3)
+        self.assertEqual(self.stopped, 0)
+
+    def test_quiet_session_is_stopped_as_idle(self):
+        self.assertEqual(self.run_child("import time; print('start'); time.sleep(30)",
+                                        timeout_s=30, idle_s=0.5), watch.IDLE)
+        self.assertEqual(self.stopped, 1)
+
+    def test_session_still_writing_is_not_idle(self):
+        # Output every 0.1s for 1.5s: never quiet for the 0.5s idle limit.
+        code = "import time\nfor i in range(15):\n    print(i); time.sleep(0.1)"
+        self.assertEqual(self.run_child(code, timeout_s=30, idle_s=0.5), 0)
+        self.assertEqual(self.stopped, 0)
+
+    def test_busy_session_hits_the_time_limit(self):
+        code = "import time\nwhile True:\n    print('x'); time.sleep(0.05)"
+        self.assertEqual(self.run_child(code, timeout_s=0.5, idle_s=10), watch.TIMEOUT)
+        self.assertEqual(self.stopped, 1)
+
+    def test_idle_check_off(self):
+        self.assertEqual(self.run_child("import time; time.sleep(0.5)", timeout_s=30, idle_s=0), 0)
+
+
 class TestRulesetCheck(unittest.TestCase):
     """What counts as a protected default branch."""
     REPO = "o/r"
@@ -852,7 +977,7 @@ class TestPolicyCheck(Base):
 
 # The prioritizer's ranking in the run tests: (ref, note), best first.
 QUEUE = [("dirac-institute/middle-earth-ztf#12", "first"),
-         ("dirac-institute/middle-earth-gpu#3", "no workspace, must be skipped"),
+         ("lincc-frameworks/middle-earth-lsdb#3", "no workspace, must be skipped"),
          ("dirac-institute/middle-earth-service-example#5", "second"),
          ("dirac-institute/middle-earth-gadget-factory#9", "third, in a container"),
          ("dirac-institute/middle-earth-postgres#10", "fourth, generic VM")]
@@ -1084,7 +1209,7 @@ class TestBoard(Base):
         self.assertEqual(rc("needs-input", set(), True), "Blocked")
         self.assertEqual(rc("nothing-to-do", set(), False), "Triage")
         self.assertEqual(rc("nothing-to-do", {"blocked"}, False), "Blocked")
-        for failed in ("blocked", "timeout", "no-result", "sandbox-failed"):
+        for failed in ("blocked", "timeout", "idle", "no-result", "sandbox-failed"):
             self.assertEqual(rc(failed, {"blocked"}, True), "Ready")
 
     def test_notes(self):
