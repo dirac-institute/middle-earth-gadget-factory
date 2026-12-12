@@ -201,11 +201,16 @@ not_faithful = [
 name = "middle-earth-ztf"
 github = "dirac-institute/middle-earth-ztf"
 workspace = "vm"
+# From the production VM's /root/VM.set (factory issue #40). The host is
+# ztf.astro.washington.edu; ztf.uw.edu is the public name of the archive, a
+# DNS alias for its reverse proxy, not the VM's own name. The account is
+# astro-ztfsvc, not astro-ztf: astro-ztf is the separate group the archive
+# on /service/shire belongs to (see the repo's DEPLOY.md).
 vm_name = "ztf"
 fqdn = "ztf.astro.washington.edu"
-svc_user = "astro-ztf"
-svc_uid = 1900002
-svc_gid = 2100002
+svc_user = "astro-ztfsvc"
+svc_uid = 1734448
+svc_gid = 2121734448
 
 [[repos]]
 name = "middle-earth-lsdb"
