@@ -51,9 +51,10 @@ in bounds. README.md covers running it.
  │  │  4. prioritizer again: re-rank after the night's work           │  │
  │  │  5. summary ──► a comment on each item worked, Slack            │  │
  │  │  daily login check: preflight only; Slack if it needs fixing    │  │
+ │  │  Slack daemon (thread): status, stop; queues prioritize ─► loop │  │
  │  └─────────────────────────────────────────────────────────────────┘  │
  └───────────────────────────────────────────────────────────────────────┘
-                 │ GitHub (issues, PRs, branches)    │ Slack (webhook)
+                 │ GitHub (issues, PRs, branches)    │ Slack (bot, webhook)
 ```
 
 | Piece | Where | What it does |
@@ -128,6 +129,32 @@ Two other kinds of run: **prioritize** (the prioritizer alone; none
 scheduled yet) and the daily **login check** (the preflight alone, posting
 to Slack only if something needs fixing, so a dead login turns up in the
 morning rather than at 1 AM).
+
+### Slack
+
+`factory/slack.py`, factory issue #5. With the Slack app's tokens
+(SECRETS.md), the scheduler starts a Slack daemon: `slack_bolt` in Socket
+Mode, a websocket the controller opens to Slack, so nothing on the host
+accepts connections. It runs as threads in the scheduler's process and
+**never starts a run itself**:
+
+- `status` and `stop` are answered at once from small files in the state
+  directory (`factory/runstate.py`), which every run keeps up to date and
+  which `factoryctl run-now`, in another process, writes too. `stop` asks
+  the run going now to start no further coding session and skip the
+  closing pass; an agent session already going is let finish.
+- `prioritize` puts a request in an in-process inbox. The scheduler's main
+  loop takes requests between scheduled runs, one at a time, and runs each
+  with `cycle.run()`, under the run lock like any other run, answering in
+  the request's Slack thread when it starts and when it ends.
+- Only the Slack member IDs in `[slack] allowed_users` are obeyed, because
+  a command can spend Claude usage. An empty list (the default) refuses
+  everyone.
+
+Messages the controller sends (summaries, problems) go through the bot to
+`[slack] channel` when there is a bot token, and through the webhook
+otherwise or if that fails. Talking to the prioritizer in a thread comes
+next (issues #5 and #6).
 
 Every agent ends with a `FACTORY_RESULT: worked | nothing-to-do |
 needs-input | blocked` line, which the controller reads.
@@ -359,7 +386,8 @@ that repo's `init.sh`, `DEPLOY.md` and `SECRETS.md`.
 | Agents don't deploy to production | No agent has a route or credentials to a production host: coders are in a VM; the prioritizer is in a container with only GitHub/Slack/AI tokens; no host SSH keys exist in either | prompts, from `config/autonomy.toml` |
 | Coding happens in a sandbox | The controller only starts coding agents inside a fresh workspace (a VM, or for the factory repo a container), launched by code, with the agent started inside it | `prompts/workspaces/` |
 | Sandboxes are ephemeral | `snapshot=on` disk; VM killed and session files removed at session end; everything is a child of the controller container | |
-| One agent at a time | Run lock; sessions run sequentially | |
+| One agent at a time | Run lock; sessions run sequentially; Slack requests are run by the scheduler's loop, under the same lock | |
+| Only the maintainer commands the factory from Slack | `[slack] allowed_users` (empty = nobody); the Slack tokens reach only the controller, never an agent | |
 | Bounded cost | Per-session time limits and max turns; per-run time and session limits; schedule | |
 | Bounded disk | Preflight refuses to start under 15 GB free; one shared base image; VM writes deleted on exit; logs pruned after 60 days | |
 | Least-privilege secrets | Each agent type lists the secrets it gets; only those reach its tmpfs | |
@@ -388,7 +416,9 @@ Known gaps (each is an issue in the factory repo):
 - Sandbox VMs have unrestricted outbound internet.
 - All agents post as the maintainer's GitHub account, told apart only by a
   `🤖` marker line.
-- Slack is one-way: the maintainer answers on GitHub.
+- Slack takes commands (`status`, `stop`, `prioritize`), but the
+  prioritizer can't be talked to there yet: its questions are answered on
+  GitHub (issue #5).
 - The plan-usage gate sizes a session by the most a recent one used; it
   isn't sampled during a session, so one session much larger than usual
   can still run the window out.

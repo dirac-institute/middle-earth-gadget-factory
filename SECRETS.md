@@ -7,6 +7,8 @@ directory, one plaintext file per secret:
         github-token                        (each file mode 600)
         claude-credentials.json
         slack-webhook-url
+        slack-bot-token
+        slack-app-token
 
 Plaintext on purpose: whoever has root on the host can read, check or
 replace any of them with `cat` and an editor, with no tool to learn. Change the
@@ -95,6 +97,26 @@ A Slack incoming webhook URL (a Slack app with "Incoming Webhooks" turned
 on, pointed at the channel or DM where the factory should talk to you).
 Optional: without it, notifications only go to the logs. The
 prioritization agent gets it too, to ask you about priorities.
+
+### `slack-bot-token` and `slack-app-token`
+
+The "Gadget factory" Slack app's two tokens, for the Slack daemon (factory
+issue #5): the maintainer gives the factory commands in Slack, and the
+factory posts through its bot (so it can be answered in a thread) instead
+of the webhook. Optional: without both, Slack commands are off and posts
+go through `slack-webhook-url`.
+
+- `slack-bot-token`: the bot token, `xoxb-...` (api.slack.com → Your Apps
+  → Gadget factory → OAuth & Permissions → Bot User OAuth Token).
+- `slack-app-token`: the app-level token for Socket Mode, `xapp-...`
+  (Basic Information → App-Level Tokens; it needs the `connections:write`
+  scope).
+
+Only the controller uses them; no agent gets them. They are read when the
+controller starts, so after adding or replacing them run
+`deploy/factory.sh restart`. The bot must be a member of the channel in
+`[slack] channel` (`/invite @Gadget factory` there), and commands are only
+taken from the people in `[slack] allowed_users` (`config/factory.toml`).
 
 ## Setting up the directory
 

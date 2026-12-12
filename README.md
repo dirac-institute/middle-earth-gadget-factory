@@ -51,7 +51,7 @@ deploy/factory.sh ctl run-now               # a work session now
 deploy/factory.sh ctl run-now --prioritize-only
 deploy/factory.sh ctl run-now --item dirac-institute/middle-earth-ztf#12
 deploy/factory.sh ctl sandbox --repo middle-earth-service-example   # a VM to look around in
-deploy/factory.sh ctl notify "hello"        # test Slack
+deploy/factory.sh ctl notify "hello"        # test Slack (the bot if set up, else the webhook)
 deploy/factory.sh ctl usage                 # Claude plan usage now, and per recent session
 deploy/factory.sh ctl show-prompt coder     # see what an agent is told
 ```
@@ -78,6 +78,18 @@ it), `board-overrides.json` (your moves it is holding to) and
 `board-notes.json` (the prioritizer's notes on the cards). Deleting the
 first two makes the next pass start fresh, with no overrides.
 
+### From Slack
+
+With the Slack app's tokens in the secrets directory (SECRETS.md) and your
+Slack member ID in `[slack] allowed_users`, mention the bot in
+#gadget-factory, DM it, or use `/factory` (if the app has that slash
+command): `status` (what's running and queued, the top of Ready, the last
+run), `prioritize` (a prioritizer pass, run as soon as no other run is
+going), `stop` (the run going now stops after its current agent session)
+or `help`. Anyone else is refused. The scheduler's log says whether the
+bot connected. The state directory's `current-run.json`, `last-run.json`
+and `stop-requested` are what `status` and `stop` use.
+
 Follow a session while it runs:
 
 ```bash
@@ -102,7 +114,8 @@ on the production host without changing it. Bring it up in this order,
 watching each step:
 
 1. **Secrets.** `/root/middle-earth-gadget-secrets` exists with
-   `github-token` (done). Add `slack-webhook-url` (SECRETS.md). The Claude
+   `github-token` (done). Add `slack-webhook-url`, and the Slack app's
+   `slack-bot-token` and `slack-app-token` (SECRETS.md). The Claude
    login comes in step 5.
 2. **GitHub.** Done: the factory repo and its kanban board (project 7, set
    in `[github] project`) exist, and every dirac-institute repo has the `main`

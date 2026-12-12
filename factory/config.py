@@ -98,6 +98,10 @@ class Config:
     sandbox: dict
     repos: list[Repo]
     autonomy: dict = field(default_factory=dict)
+    # [slack]: the channel the bot posts to ("" = the webhook only), and the
+    # Slack member IDs whose commands it takes (empty = nobody's).
+    slack_channel: str = ""
+    slack_allowed_users: list[str] = field(default_factory=list)
     # [usage]: the plan-usage gate (factory/usage.py).
     usage_gate: bool = True
     usage_five_hour_buffer: float = 15.0
@@ -132,6 +136,7 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
     state_dir = os.environ.get("FACTORY_STATE_DIR", raw["paths"]["state_dir"])
 
     sched, gh, rt = raw["schedule"], raw["github"], raw["agent_runtime"]
+    slack = raw.get("slack", {})
     usage = raw.get("usage", {})
     return Config(
         secrets_dir=Path(secrets_dir),
@@ -148,13 +153,15 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
         board_sync_minutes=int(sched.get("board_sync_minutes", 0)),
         git_name=gh["git_name"],
         git_email=gh["git_email"],
-        post_run_summary=raw.get("slack", {}).get("post_run_summary", True),
+        post_run_summary=slack.get("post_run_summary", True),
         provider=rt["provider"],
         claude_code_version=rt["claude_code_version"],
         agents={k: AgentSettings(**v) for k, v in raw.get("agents", {}).items()},
         sandbox=raw["sandbox"],
         repos=[Repo(**r) for r in raw.get("repos", [])],
         autonomy=autonomy,
+        slack_channel=slack.get("channel", ""),
+        slack_allowed_users=[str(u) for u in slack.get("allowed_users", [])],
         usage_gate=bool(usage.get("gate", True)),
         usage_five_hour_buffer=float(usage.get("five_hour_buffer", 15)),
         usage_week_buffer=float(usage.get("week_buffer", 30)),

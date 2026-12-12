@@ -25,7 +25,10 @@ that isn't is reported the same way, and coding agents skip it, but the
 run goes on.
 
 Only one run happens at a time (a lock file), and within a run only one
-agent runs at a time: everything here is sequential.
+agent runs at a time: everything here is sequential. What is running now is
+written to the state directory (runstate.py), where Slack's `status` reads
+it; Slack's `stop` asks a work session to stop after its current coding
+session, and to skip the closing prioritizer pass.
 """
 from __future__ import annotations
 
@@ -40,7 +43,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import agents, board, notify, prompts, providers, usage, workqueue
+from . import agents, board, notify, prompts, providers, runstate, usage, workqueue
 from .config import WORKSPACES, Config, Repo
 from .github import GitHub, GitHubError, split_ref
 from .sandbox import base_image
@@ -83,8 +86,17 @@ def run_lock(cfg: Config):
         yield True
 
 
+def lock_held(cfg: Config) -> bool:
+    """Whether something (a run, a board sync, a login) holds the run lock now.
+
+    flock locks belong to an open file, so this works from another thread of
+    the process holding the lock as well as from another process."""
+    with run_lock(cfg) as got:
+        return not got
+
+
 def new_context(cfg: Config, run_dir: Path) -> agents.RunContext:
-    notify.configure(cfg.state())
+    notify.configure(cfg.state(), channel=cfg.slack_channel)
     secrets, provider = Secrets.load(cfg.secrets_dir), providers.get(cfg)
     return agents.RunContext(cfg=cfg, secrets=secrets, provider=provider, run_dir=run_dir,
                              deadline=time.monotonic() + cfg.run_limit_minutes * 60,
@@ -106,12 +118,15 @@ def run(cfg: Config, kind: str = "session", *, item: str | None = None) -> bool:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         logging.getLogger().addHandler(handler)
         ctx = None
+        outcome = "finished"
+        runstate.begin(cfg, run_id, kind if not item else f"item {item}")
         try:
             log.info("run %s starting", run_id)
             _prune_old_runs(cfg)
             ctx = new_context(cfg, run_dir)
             gh = preflight(ctx)
             if kind == "login-check":
+                outcome = "login check ok"
                 return True
             if item:
                 # The board isn't needed to code one named item; its card
@@ -129,17 +144,24 @@ def run(cfg: Config, kind: str = "session", *, item: str | None = None) -> bool:
                     reserve = cfg.agents["prioritizer"].time_limit_minutes
                     results = code(ctx, gh, project, board_queue(cfg, project),
                                    reserve_minutes=reserve)
-                    if results:
+                    stopper = runstate.stop_requested(cfg)
+                    if stopper:
+                        log.info("skipping the closing prioritizer pass: %s asked to stop",
+                                 stopper)
+                    elif results:
                         prioritize(ctx, project, "closing", results)
-            summarize(ctx, run_id, results)
+            outcome = summarize(ctx, run_id, results)
         except RunAborted as e:
             log.error("run aborted: %s", e)
+            outcome = f"aborted: {e}"
         except Exception as e:  # noqa: BLE001 -- report anything unexpected, then stop
             log.exception("run failed")
+            outcome = f"crashed: {type(e).__name__}: {e}"
             notify.needs_human(ctx.secrets if ctx else None,
                                f"run {run_id} crashed: {type(e).__name__}: {e}",
                                f"see {run_dir}/run.log in the factory's state directory")
         finally:
+            runstate.end(cfg, outcome)
             logging.getLogger().removeHandler(handler)
             handler.close()
     return True
@@ -304,6 +326,7 @@ def prioritize(ctx: agents.RunContext, project: board.Project, pass_name: str,
     if not room.ok:
         log.warning("skipping the prioritizer pass (%s): %s", pass_name, room.why)
         return
+    runstate.session(cfg, f"prioritizer ({pass_name} pass)")
     outcome = agents.run_in_container(ctx, agents.AGENT_TYPES["prioritizer"], label=label,
                                       prompt=prompt, workdir="/work", clone=clone)
     ctx.meter.record("prioritizer", label, room.reading)
@@ -351,6 +374,10 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
             break
         if ctx.minutes_left() - reserve_minutes < cfg.min_minutes_for_session:
             log.info("not enough time left for another coding session")
+            break
+        stopper = runstate.stop_requested(cfg)
+        if stopper:
+            log.info("stopping: %s asked to (Slack `stop`)", stopper)
             break
         try:
             entry = next((e for e in queue() if e.ref.lower() not in tried), None)
@@ -406,6 +433,7 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
             ITEM_BLOCKERS=", ".join(blockers) or "none")
         log.info("coding session %d: %s (%s, in a %s)", n, entry.ref, kind, repo.workspace)
         card = start_card(ctx, project, entry)
+        runstate.session(cfg, "coder", entry.ref)
         coder = agents.AGENT_TYPES["coder"]
         started = _github_time()
         try:
@@ -680,11 +708,15 @@ def _board_failed(ctx: agents.RunContext, what: str, goes_on: bool = True) -> No
 
 # ── summarize ────────────────────────────────────────────────────────────────
 
-def summarize(ctx: agents.RunContext, run_id: str, results: list[tuple]) -> None:
-    """The run in a few lines, to Slack. (Each item worked also got a comment.)"""
+def summarize(ctx: agents.RunContext, run_id: str, results: list[tuple]) -> str:
+    """The run in a few lines, to Slack, and returned. (Each item worked also
+    got a comment.)"""
     lines = [f"Factory run {run_id}: {len(results)} coding session(s)."]
     if results:
         lines.append(describe_results(results))
+    stopper = runstate.stop_requested(ctx.cfg)
+    if stopper:
+        lines.append(f"Stopped early: {stopper} asked to.")
     if ctx.meter:
         lines.append(ctx.meter.summary())
     lines = [line for line in lines if line]
@@ -692,3 +724,4 @@ def summarize(ctx: agents.RunContext, run_id: str, results: list[tuple]) -> None
     log.info("%s", text)
     if ctx.cfg.post_run_summary:
         notify.post(ctx.secrets, text)
+    return text
