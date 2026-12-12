@@ -108,6 +108,13 @@ class TestPieces(Base):
         factory = self.cfg.repo("dirac-institute/middle-earth-gadget-factory")
         self.assertEqual(factory.workspace, "container")
 
+    def test_ztf_identity_is_production(self):
+        # Copied from the ZTF VM's /root/VM.set (factory issue #40).
+        ztf = self.cfg.repo("dirac-institute/middle-earth-ztf")
+        self.assertEqual((ztf.workspace, ztf.vm_name, ztf.fqdn, ztf.svc_user, ztf.svc_uid, ztf.svc_gid),
+                         ("vm", "ztf", "ztf.astro.washington.edu", "astro-ztfsvc",
+                          1734448, 2121734448))
+
     def test_generic_workspace(self):
         # A generic repo needs its not_faithful list, and gets a made-up identity.
         with self.assertRaises(ValueError):
