@@ -102,6 +102,10 @@ class Config:
     # Slack member IDs whose commands it takes (empty = nobody's).
     slack_channel: str = ""
     slack_allowed_users: list[str] = field(default_factory=list)
+    # [usage]: the plan-usage gate (factory/usage.py).
+    usage_gate: bool = True
+    usage_five_hour_buffer: float = 15.0
+    usage_week_buffer: float = 30.0
 
     def repo(self, github: str) -> Repo | None:
         for r in self.repos:
@@ -133,6 +137,7 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
 
     sched, gh, rt = raw["schedule"], raw["github"], raw["agent_runtime"]
     slack = raw.get("slack", {})
+    usage = raw.get("usage", {})
     return Config(
         secrets_dir=Path(secrets_dir),
         state_dir=Path(state_dir),
@@ -157,4 +162,7 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
         autonomy=autonomy,
         slack_channel=slack.get("channel", ""),
         slack_allowed_users=[str(u) for u in slack.get("allowed_users", [])],
+        usage_gate=bool(usage.get("gate", True)),
+        usage_five_hour_buffer=float(usage.get("five_hour_buffer", 15)),
+        usage_week_buffer=float(usage.get("week_buffer", 30)),
     )

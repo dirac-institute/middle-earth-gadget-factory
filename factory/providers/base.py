@@ -75,3 +75,14 @@ class Provider(ABC):
     @abstractmethod
     def read_result(self, transcript: Path) -> SessionResult:
         """Read a finished session's output (as saved by the controller)."""
+
+    def plan_usage(self, secrets: Secrets) -> dict | None:
+        """How much of the plan's usage limits the account has used, now.
+
+        A dict with "five_hour" and "seven_day" (percent used of the rolling
+        5-hour window and of the week) and "five_hour_resets_at",
+        "seven_day_resets_at" (ISO times, None while a window isn't open).
+        None if this runtime can't tell (then usage isn't metered or gated).
+        Raises any exception if it should be able to tell but can't.
+        """
+        return None
