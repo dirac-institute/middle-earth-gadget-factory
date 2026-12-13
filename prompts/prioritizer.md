@@ -120,6 +120,20 @@ Cost each item: **S** (well under one session), **M** (about one session),
 **L** (more than one; say in its note how to split it, and what the first
 session should do).
 
+**How your sizes have held up.** What recent coding sessions actually
+took, by the size their card had when the session started (from the
+controller's records; cost is Claude Code's list-price equivalent, and
+the 5-hour window is percentage points of the plan's rolling 5-hour
+limit, which the maintainer's own use shares):
+
+@ACTUALS@
+
+Calibrate against it: if items of one size often end `needs-input` or
+`no-result`, or take as much as the next size up, size items like them
+larger, or split them. A work session has at most @MAX_SESSIONS@ coding
+sessions; when the plan's window is nearly used, later ones are held back,
+so put what matters most at the top of Ready.
+
 Cards are issues. A PR's work (review feedback, conflicts, anything stale)
 is ranked through its issue's card, and the coding agent handed the issue
 continues on its PR. **Every open PR should have an issue.** If you find one

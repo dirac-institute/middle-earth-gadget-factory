@@ -175,6 +175,8 @@ class ClaudeCode(Provider):
             auth_failed=failed and bool(AUTH_ERROR.search(text + raw_tail)),
             detail=f"subtype={result.get('subtype')} turns={result.get('num_turns')} "
                    f"cost_usd={result.get('total_cost_usd')}",
+            turns=_number(result.get("num_turns"), int),
+            cost_usd=_number(result.get("total_cost_usd"), float),
         )
 
     # ── plan usage ───────────────────────────────────────────────────────────
@@ -197,6 +199,13 @@ class ClaudeCode(Provider):
         with urllib.request.urlopen(req, timeout=20) as r:
             data = json.load(r)
         return parse_usage(data)
+
+
+def _number(value, kind):
+    """A number from the result event, or None if it's missing or not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return kind(value)
 
 
 def parse_usage(data) -> dict:

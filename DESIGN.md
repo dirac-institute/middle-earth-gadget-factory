@@ -121,8 +121,10 @@ A **work session** (nightly):
    board the maintainer sees during the day, so it's also when the
    prioritizer raises priority calls the night's work made necessary. The
    maintainer's moves and answers then shape the next session's opening pass.
-5. **Summarize.** One line per session, and the plan usage the run took,
-   posted to Slack (each item worked already has its comment).
+5. **Summarize.** One line per session, the run's totals and the plan
+   usage it took, posted to Slack (each item worked already has its
+   comment, which says what its session took). The run's line goes to
+   `usage.jsonl` (see "Run accounting").
 
 Two other kinds of run: **prioritize** (the prioritizer alone; none
 scheduled yet) and the daily **login check** (the preflight alone, posting
@@ -153,6 +155,26 @@ summary says why. The endpoint isn't documented: with no reading the gate
 stays shut and Slack says so (once, then daily); `[usage] gate = false`
 runs without it, still recording what it can. `factoryctl usage` shows the
 usage now and recent sessions'.
+
+### Run accounting
+
+`factory/accounting.py` (factory issue #34). The prioritizer sizes the
+work; this records what it then took, so the two can be compared. For
+every agent session the controller notes the item, the size its card had
+when the session started, the result, wall-clock minutes (a sandbox VM's
+boot included), turns, the cost Claude Code reports (its list-price
+equivalent, whatever the plan), and the window and week points from "Plan
+usage". At the end of every run that ran a session (aborted and crashed
+ones too), one line goes to `usage.jsonl` in the state directory: the
+sessions, and the run's totals, including how much of its time limit and
+of the 5-hour window it used.
+
+That shows up in three places: the run summary's `Run totals:` line; the
+controller's comment on each item worked ("It took 42 min, 120 turns,
+…"); and a table in the prioritizer's prompt of what the last 30 sized
+coding sessions took, per size (median and range of minutes, cost and
+window points, and their results), so it can calibrate its sizes against
+them. `factoryctl usage` prints the same table.
 
 ### The kanban board
 

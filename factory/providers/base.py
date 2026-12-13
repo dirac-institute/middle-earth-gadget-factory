@@ -25,6 +25,9 @@ class SessionResult:
     text: str             # the agent's final message
     auth_failed: bool     # the runtime said its login was rejected
     detail: str = ""      # error detail for the log
+    # What the session took, for the run's accounting (None if not reported).
+    turns: int | None = None
+    cost_usd: float | None = None   # list-price equivalent, whatever the plan
 
 
 class Provider(ABC):
