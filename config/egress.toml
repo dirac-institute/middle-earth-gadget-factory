@@ -1,14 +1,19 @@
-# Where sandbox VMs and agent containers may NOT connect to.
+# Where sandbox VMs may NOT connect to.
 #
 # This file is TOML: `key = value` lines, lists in [ ... ], and `#` starts a
 # comment.
 #
-# How it works: everything an agent runs in (sandbox VMs, agent containers)
-# reaches the network through the controller container's own network
-# namespace. Before each run, the controller loads firewall rules (nftables)
-# into that namespace from this file (factory/egress.py). They reject
-# connections to the addresses in `deny`, except those in `allow`. Everything
-# else (the public internet) stays reachable.
+# How it works: a sandbox VM reaches the network through its qemu process,
+# which runs in the controller container with a group of its own
+# (SANDBOX_GID in factory/egress.py). Before each run, the controller loads
+# firewall rules (nftables) from this file that apply only to connections
+# made by that group. They reject connections to the addresses in `deny`,
+# except those in `allow`. Everything else (the public internet) stays
+# reachable.
+#
+# Only the VMs are restricted. The controller itself, agent containers, and
+# podman networks (in the controller or inside a VM: containers in a VM talk
+# to each other inside the VM, never through qemu) are not affected.
 #
 # Why a deny-list and not an allow-list: coding agents need documentation and
 # other sites nobody can list in advance (factory issue #10), so the public
@@ -31,8 +36,8 @@
 
 deny = [
     # ── Private and special-use networks (RFC 1918, RFC 6598, link-local) ──
-    # The podman network the controller sits on, the host's LAN, and any
-    # private address a production host or NFS server may have.
+    # The host's podman networks and LAN, and any private address a
+    # production host or NFS server may have.
     "10.0.0.0/8",
     "172.16.0.0/12",
     "192.168.0.0/16",
@@ -51,7 +56,7 @@ deny = [
     "2607:4000::/32",
 ]
 
-# Exceptions: addresses inside a denied range that agents may still reach.
+# Exceptions: addresses inside a denied range that sandbox VMs may still reach.
 # Empty by default. Example:
 #   allow = ["128.95.1.2"]   # a campus package mirror
 allow = []

@@ -831,12 +831,18 @@ class TestEgress(unittest.TestCase):
         # Replaced as a whole on every load, and safe on the first one.
         self.assertTrue(script.startswith(f"table inet {egress.TABLE}\n"
                                           f"delete table inet {egress.TABLE}\n"))
-        for hook in ("output", "forward"):
-            self.assertIn(f"type filter hook {hook} priority filter; policy accept;", script)
+        # Only qemu's sockets (the sandbox VMs) are filtered: nothing else in
+        # the controller's namespace, and no forwarded (podman network) traffic.
+        self.assertIn("type filter hook output priority filter; policy accept;", script)
+        self.assertNotIn("hook forward", script)
+        output = script[script.index("chain output"):script.index("chain sandbox_vm")]
+        self.assertIn(f"meta skgid {egress.SANDBOX_GID} jump sandbox_vm", output)
+        self.assertNotIn("reject", output)
+        self.assertNotIn("@deny", output)
 
     def test_order_of_rules(self):
         script = egress.ruleset({"deny": ["10.0.0.0/8"], "allow": ["10.1.2.3"]}, [])
-        chain = script[script.index("chain output"):]
+        chain = script[script.index("chain sandbox_vm"):]
         positions = [chain.index(r) for r in ('oifname "lo" accept', "@dns_v4", "@allow_v4 accept",
                                               "@deny_v4 counter reject")]
         self.assertEqual(positions, sorted(positions))
@@ -885,6 +891,25 @@ class TestEgress(unittest.TestCase):
         with mock.patch("factory.egress.subprocess.run", side_effect=FileNotFoundError("nft")), \
              self.assertRaisesRegex(egress.EgressError, "couldn't run nft"):
             egress.apply({"deny": ["10.0.0.0/8"]}, resolv)
+
+
+    def test_vm_qemu_runs_with_the_sandbox_group(self):
+        # The rules match qemu's group, so a VM started without it is unfiltered.
+        from factory.sandbox import vm as vm_mod
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        root = Path(d.name)
+        vm = vm_mod.SandboxVM(name="t", disk=root / "disk.qcow2", session_dir=root / "s",
+                              scratch_dir=root, cpus=1, memory_mb=512, user_data="")
+        with mock.patch("factory.sandbox.vm.subprocess.run"), \
+             mock.patch("factory.sandbox.vm.seed.make_iso", return_value=root / "seed.iso"), \
+             mock.patch("factory.sandbox.vm.subprocess.Popen") as popen, \
+             mock.patch.object(vm_mod.SandboxVM, "_wait_for_boot"):
+            (root / "s").mkdir()
+            (root / "s" / "id_ed25519.pub").write_text("ssh-ed25519 AAAA t\n")
+            vm.start()
+        self.assertEqual(popen.call_args[0][0][0], vm_mod.QEMU)
+        self.assertEqual(popen.call_args[1]["group"], egress.SANDBOX_GID)
 
 
 class TestUsage(unittest.TestCase):

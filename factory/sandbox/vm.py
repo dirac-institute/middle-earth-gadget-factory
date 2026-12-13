@@ -5,9 +5,10 @@ The VM's network is qemu "user mode" networking: the VM can reach the
 internet (to install packages, pull images, use GitHub and the Claude API),
 and the only way in is an SSH port forwarded to the controller's loopback.
 Because the controller container has its own network namespace, the VM
-can't reach services listening on the VM host's loopback either, and the
-firewall rules loaded there (egress.py, config/egress.toml) keep it off
-private and campus networks.
+can't reach services listening on the VM host's loopback either. qemu runs
+with the group egress.SANDBOX_GID, which the firewall rules loaded there
+(egress.py, config/egress.toml) match to keep the VM off private and
+campus networks.
 
 In a normal session the disk is the shared base image opened with
 snapshot=on: qemu sends every write to a temporary file (in the scratch
@@ -24,7 +25,7 @@ import subprocess
 import time
 from pathlib import Path, PurePosixPath
 
-from .. import watch
+from .. import egress, watch
 from . import seed
 
 log = logging.getLogger(__name__)
@@ -105,8 +106,11 @@ class SandboxVM:
                "-device", "virtio-net-pci,netdev=n0",
                "-device", "virtio-rng-pci"]
         log.info("starting VM %s (ssh port %d)", self.name, self.port)
-        # TMPDIR tells qemu where to put the snapshot=on write file.
+        # TMPDIR tells qemu where to put the snapshot=on write file. The
+        # group is what the egress rules match on; qemu stays uid root, so
+        # it can still open /dev/kvm and the disk files.
         self.proc = subprocess.Popen(cmd, env={"TMPDIR": str(self.scratch), "PATH": "/usr/bin:/bin"},
+                                     group=egress.SANDBOX_GID,
                                      stdout=subprocess.DEVNULL, stderr=open(self.dir / "qemu.log", "wb"))
         self._wait_for_boot()
 

@@ -1,14 +1,17 @@
-"""Keep agents off internal networks: firewall rules in the controller's netns.
+"""Keep sandbox VMs off internal networks: firewall rules on qemu's traffic.
 
-Sandbox VMs (qemu user-mode networking) and agent containers (podman with
-the host network, which here means the controller's) all make their
-connections from the controller container's network namespace. Rules
-loaded there apply to every agent, and to nothing outside the factory.
+Sandbox VMs use qemu user-mode networking: every connection a VM makes is
+a socket opened by its qemu process, in the controller container's network
+namespace. vm.py starts qemu with the group SANDBOX_GID, and the rules here
+match only sockets of that group (nft's `meta skgid`). So they apply to
+sandbox VMs and to nothing else: the controller, agent containers and any
+podman network (in the controller or inside a VM) are left alone.
 
-The rules come from config/egress.toml: reject connections to its `deny`
-networks except its `allow` ones; accept everything else. Loopback and DNS
-to the nameservers in /etc/resolv.conf are always accepted (the controller
-talks to VMs over loopback, and qemu's DNS forwards to those nameservers).
+The rules come from config/egress.toml: reject a VM's connections to its
+`deny` networks except its `allow` ones; accept everything else. Loopback
+and DNS to the nameservers in /etc/resolv.conf are always accepted (the
+controller talks to VMs over loopback, and qemu's DNS forwards to those
+nameservers).
 
 apply() replaces the whole table in one nft transaction, so running it
 again (every run does) never leaves the rules half-loaded. If it fails, the
@@ -24,6 +27,10 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 TABLE = "gadget_factory_egress"
+# The group qemu runs as (vm.py); the rules match only its sockets. Any
+# number nothing else in the controller container uses would do: the
+# container is rootful, so it needs no entry in /etc/group or a subgid map.
+SANDBOX_GID = 64010
 RESOLV_CONF = Path("/etc/resolv.conf")
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -93,12 +100,14 @@ def ruleset(egress: dict, dns) -> str:
         ip daddr @deny_v4 counter reject with icmpx type admin-prohibited
         ip6 daddr @deny_v6 counter reject with icmpx type admin-prohibited
 """
-    # "output" covers connections made in this namespace (qemu, agent
-    # containers); "forward" covers any container that ever gets a bridged
-    # network of its own here instead.
-    chains = "".join(
-        f"    chain {hook} {{\n        type filter hook {hook} priority filter; policy accept;\n"
-        f"{rules}    }}\n" for hook in ("output", "forward"))
+    # Only "output": qemu's connections are made in this namespace, and
+    # nothing here forwards a VM's packets. Packets of any other socket, or
+    # of none (kernel replies), never enter the sandbox_vm chain.
+    chains = (f"    chain output {{\n"
+              f"        type filter hook output priority filter; policy accept;\n"
+              f"        meta skgid {SANDBOX_GID} jump sandbox_vm\n"
+              f"    }}\n"
+              f"    chain sandbox_vm {{\n{rules}    }}\n")
     # Declaring the table first makes the delete succeed even on the first
     # run; the three statements are applied as one transaction.
     return (f"table inet {TABLE}\ndelete table inet {TABLE}\n"

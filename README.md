@@ -18,7 +18,7 @@ and open pull requests for the maintainer to review, merge and deploy.
 | `deploy/factory.sh` | Build, start, stop the factory container (the on/off switch) |
 | `config/factory.toml` | Schedule, budgets, repos, sandbox sizes, versions |
 | `config/autonomy.toml` | What agents may decide (merging, deploying): the only place it's written |
-| `config/egress.toml` | Networks agents may not connect to (private and campus); the rest of the internet is open |
+| `config/egress.toml` | Networks sandbox VMs may not connect to (private and campus); the rest of the internet is open |
 | `prompts/` | Agent prompts: `common.md` plus one per agent type |
 | `factory/` | The controller (Python): `cycle.py` is a run, `agents.py` the agent types |
 | `factory/providers/` | The AI runtime (Claude Code) behind a replaceable interface |
@@ -79,8 +79,8 @@ it), `board-overrides.json` (your moves it is holding to) and
 `board-notes.json` (the prioritizer's notes on the cards). Deleting the
 first two makes the next pass start fresh, with no overrides.
 
-Agents can't connect to the networks in `config/egress.toml` (private
-ranges, the university's networks): such a connection fails at once with
+Sandbox VMs can't connect to the networks in `config/egress.toml`
+(private ranges, the university's networks): such a connection fails at once with
 "No route to host". To see the rules and how often each has been hit:
 
 ```bash
