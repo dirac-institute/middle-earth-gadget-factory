@@ -331,7 +331,8 @@ def _check_session(ctx: agents.RunContext, outcome: agents.Outcome, who: str) ->
                            "factory runs are on hold until the login is renewed",
                            ctx.provider.refresh_instructions(), key=LOGIN)
         raise RunAborted(f"{who}: login refused")
-    log.info("%s finished: ok=%s result=%s %s", who, s.ok, outcome.result or "(none)", s.detail)
+    log.info("%s finished: ok=%s result=%s%s %s", who, s.ok, outcome.result or "(none)",
+             f" (stopped: {outcome.stopped})" if outcome.stopped else "", s.detail)
     if s.text:
         log.info("%s summary:\n%s", who, s.text)
 
@@ -445,7 +446,7 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
             where = finish_card(ctx, gh, project, card, entry, item, "sandbox-failed", took)
             results.append((entry, "sandbox-failed", where))
             break
-        result = "timeout" if outcome.timed_out else (outcome.result or "no-result")
+        result = outcome.stopped or outcome.result or "no-result"
         took = account(result, outcome.session)
         _check_session(ctx, outcome, f"coding agent ({entry.ref})")
         if repo.github.lower() == cfg.factory_repo.lower():

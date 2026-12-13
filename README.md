@@ -27,6 +27,7 @@ and open pull requests for the maintainer to review, merge and deploy.
 | `images/agent/` | The agent container image, its install script (shared with the VM base image) and `agent-entry.py` |
 | `bin/factoryctl` | The command line (inside the container) |
 | `tests/` | Offline tests: `python3 -m unittest discover -s tests` |
+| `.github/workflows/checks.yml` | CI: the offline tests, shellcheck and py_compile on every PR and push to main |
 
 ## Running it
 
