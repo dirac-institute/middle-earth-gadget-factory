@@ -1,4 +1,4 @@
-"""Load config/factory.toml and config/autonomy.toml into plain dataclasses."""
+"""Load config/factory.toml, config/autonomy.toml and config/egress.toml into plain dataclasses."""
 from __future__ import annotations
 
 import os
@@ -98,6 +98,7 @@ class Config:
     sandbox: dict
     repos: list[Repo]
     autonomy: dict = field(default_factory=dict)
+    egress: dict = field(default_factory=dict)   # config/egress.toml (egress.py)
     # [usage]: the plan-usage gate (factory/usage.py).
     usage_gate: bool = True
     usage_five_hour_buffer: float = 15.0
@@ -126,6 +127,8 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
         raw = tomllib.load(f)
     with open(config_dir / "autonomy.toml", "rb") as f:
         autonomy = tomllib.load(f)
+    with open(config_dir / "egress.toml", "rb") as f:
+        egress = tomllib.load(f)
 
     # Environment overrides, mainly for running outside the container.
     secrets_dir = os.environ.get("FACTORY_SECRETS_DIR", raw["paths"]["secrets_dir"])
@@ -155,6 +158,7 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
         sandbox=raw["sandbox"],
         repos=[Repo(**r) for r in raw.get("repos", [])],
         autonomy=autonomy,
+        egress=egress,
         usage_gate=bool(usage.get("gate", True)),
         usage_five_hour_buffer=float(usage.get("five_hour_buffer", 15)),
         usage_week_buffer=float(usage.get("week_buffer", 30)),

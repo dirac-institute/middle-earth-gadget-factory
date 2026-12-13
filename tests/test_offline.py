@@ -17,8 +17,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from factory import (agents, autonomy, board, config, cycle, prompts, scheduler,  # noqa: E402
-                     usage, watch, workqueue)
+from factory import (agents, autonomy, board, config, cycle, egress, prompts,  # noqa: E402
+                     scheduler, usage, watch, workqueue)
 from factory.providers.base import SessionResult  # noqa: E402
 
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
@@ -59,6 +59,10 @@ class Base(unittest.TestCase):
             self.cfg = config.load()
         self.cfg.queue_issue = "o/factory#1"
         self.cfg.project = 0        # the board tests turn it on
+        # Loading firewall rules needs nft and CAP_NET_ADMIN; TestEgress covers it.
+        patcher = mock.patch("factory.egress.apply")
+        self.egress_apply = patcher.start()
+        self.addCleanup(patcher.stop)
         # The plan's usage, as the (faked) usage endpoint reports it: plenty
         # of room unless a test changes it.
         self.plan = plan_reading(10, 20)
@@ -701,6 +705,34 @@ class TestRun(Base):
         run_agent.assert_not_called()
         self.assertIn("needs you", post.call_args[0][1])
 
+    def test_egress_rules_load_before_any_agent(self):
+        order = []
+        self.egress_apply.side_effect = lambda conf: order.append("egress")
+
+        def health(cfg, *, name, transcript, **kw):
+            order.append(name)
+            transcript.write_text(RESULT.format(json.dumps("OK")))
+            return 0
+        with mock.patch("factory.containers.run_agent", health), \
+             mock.patch("factory.cycle.GitHub", return_value=protected_github()), \
+             mock.patch("factory.cycle.base_image.free_gb", return_value=100.0), \
+             mock.patch("factory.notify.post"):
+            cycle.run(self.cfg, "login-check")
+        self.assertEqual(order, ["egress", "factory-health-check"])
+        self.egress_apply.assert_called_with(self.cfg.egress)
+
+    def test_egress_failure_stops_the_run(self):
+        self.egress_apply.side_effect = egress.EgressError("nft refused the egress rules: boom")
+        with mock.patch("factory.cycle.GitHub", return_value=protected_github()), \
+             mock.patch("factory.notify.post") as post, \
+             mock.patch("factory.containers.run_agent") as run_agent, \
+             mock.patch("factory.agents.run_in_sandbox") as sandbox:
+            cycle.run(self.cfg)
+        run_agent.assert_not_called()
+        sandbox.assert_not_called()
+        self.assertIn("egress rules didn't load", post.call_args[0][1])
+        self.assertIn("boom", post.call_args[0][1])
+
     def test_rejected_login_aborts_with_refresh_instructions(self):
         def rejected(cfg, *, transcript, **kw):
             transcript.write_text('{"type":"result","subtype":"success","is_error":true,'
@@ -786,6 +818,98 @@ class TestRun(Base):
             cycle.run(self.cfg, "login-check")
         self.assertEqual((self.cfg.secrets_dir / "claude-credentials.json").read_text(), before)
 
+
+
+class TestEgress(unittest.TestCase):
+    """The firewall rules built from config/egress.toml (nft itself is faked)."""
+
+    def test_shipped_config_denies_private_and_campus_networks(self):
+        cfg = config.load()
+        script = egress.ruleset(cfg.egress, [])
+        for net in ("10.0.0.0/8", "192.168.0.0/16", "128.95.0.0/16", "fc00::/7"):
+            self.assertIn(net, script)
+        # Replaced as a whole on every load, and safe on the first one.
+        self.assertTrue(script.startswith(f"table inet {egress.TABLE}\n"
+                                          f"delete table inet {egress.TABLE}\n"))
+        # Only qemu's sockets (the sandbox VMs) are filtered: nothing else in
+        # the controller's namespace, and no forwarded (podman network) traffic.
+        self.assertIn("type filter hook output priority filter; policy accept;", script)
+        self.assertNotIn("hook forward", script)
+        output = script[script.index("chain output"):script.index("chain sandbox_vm")]
+        self.assertIn(f"meta skgid {egress.SANDBOX_GID} jump sandbox_vm", output)
+        self.assertNotIn("reject", output)
+        self.assertNotIn("@deny", output)
+
+    def test_order_of_rules(self):
+        script = egress.ruleset({"deny": ["10.0.0.0/8"], "allow": ["10.1.2.3"]}, [])
+        chain = script[script.index("chain sandbox_vm"):]
+        positions = [chain.index(r) for r in ('oifname "lo" accept', "@dns_v4", "@allow_v4 accept",
+                                              "@deny_v4 counter reject")]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_sets(self):
+        script = egress.ruleset({"deny": ["10.0.0.0/8", "10.1.0.0/16", "192.0.2.7", "2001:db8::/32"],
+                                 "allow": []},
+                                egress.nameservers(self._resolv("nameserver 10.0.0.53\n"
+                                                                "nameserver fe80::1%eth0\n"
+                                                                "nameserver 2001:db8::53\n"
+                                                                "search example.edu\n")))
+        # Overlaps are merged (nft refuses them in an interval set).
+        self.assertIn("elements = { 10.0.0.0/8, 192.0.2.7/32 }", script)
+        self.assertNotIn("10.1.0.0/16", script)
+        self.assertIn("elements = { 2001:db8::/32 }", script)
+        self.assertIn("elements = { 10.0.0.53 }", script)
+        self.assertIn("elements = { 2001:db8::53 }", script)
+        self.assertNotIn("fe80::1", script)
+        # An empty set has no elements line (nft rejects "elements = { }").
+        allow = script[script.index("set allow_v4"):script.index("set dns_v4")]
+        self.assertNotIn("elements", allow)
+
+    def test_bad_entry(self):
+        with self.assertRaisesRegex(egress.EgressError, "deny entry '10.0.0.0/33'"):
+            egress.ruleset({"deny": ["10.0.0.0/33"]}, [])
+
+    def _resolv(self, text):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = Path(d.name) / "resolv.conf"
+        path.write_text(text)
+        return path
+
+    def test_apply(self):
+        resolv = self._resolv("nameserver 10.0.0.53\n")
+        ok = mock.MagicMock(returncode=0, stderr="")
+        with mock.patch("factory.egress.subprocess.run", return_value=ok) as run:
+            egress.apply({"deny": ["10.0.0.0/8"]}, resolv)
+        self.assertEqual(run.call_args[0][0], ["nft", "-f", "-"])
+        self.assertIn("10.0.0.53", run.call_args[1]["input"])
+
+        bad = mock.MagicMock(returncode=1, stderr="Error: syntax error")
+        with mock.patch("factory.egress.subprocess.run", return_value=bad), \
+             self.assertRaisesRegex(egress.EgressError, "syntax error"):
+            egress.apply({"deny": ["10.0.0.0/8"]}, resolv)
+        with mock.patch("factory.egress.subprocess.run", side_effect=FileNotFoundError("nft")), \
+             self.assertRaisesRegex(egress.EgressError, "couldn't run nft"):
+            egress.apply({"deny": ["10.0.0.0/8"]}, resolv)
+
+
+    def test_vm_qemu_runs_with_the_sandbox_group(self):
+        # The rules match qemu's group, so a VM started without it is unfiltered.
+        from factory.sandbox import vm as vm_mod
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        root = Path(d.name)
+        vm = vm_mod.SandboxVM(name="t", disk=root / "disk.qcow2", session_dir=root / "s",
+                              scratch_dir=root, cpus=1, memory_mb=512, user_data="")
+        with mock.patch("factory.sandbox.vm.subprocess.run"), \
+             mock.patch("factory.sandbox.vm.seed.make_iso", return_value=root / "seed.iso"), \
+             mock.patch("factory.sandbox.vm.subprocess.Popen") as popen, \
+             mock.patch.object(vm_mod.SandboxVM, "_wait_for_boot"):
+            (root / "s").mkdir()
+            (root / "s" / "id_ed25519.pub").write_text("ssh-ed25519 AAAA t\n")
+            vm.start()
+        self.assertEqual(popen.call_args[0][0][0], vm_mod.QEMU)
+        self.assertEqual(popen.call_args[1]["group"], egress.SANDBOX_GID)
 
 
 class TestUsage(unittest.TestCase):
