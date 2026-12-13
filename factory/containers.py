@@ -14,6 +14,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from . import watch
 from .config import FACTORY_ROOT, Config
 
 log = logging.getLogger(__name__)
@@ -67,8 +68,9 @@ def ensure_agent_image(cfg: Config) -> str:
 
 
 def run_agent(cfg: Config, *, name: str, run_dir: Path, secrets_dir: Path,
-              transcript: Path, timeout_s: int, state_dir: tuple[Path, str] | None = None,
-              interactive_argv: list[str] | None = None) -> int | None:
+              transcript: Path, timeout_s: int, idle_s: int = 0,
+              state_dir: tuple[Path, str] | None = None,
+              interactive_argv: list[str] | None = None) -> int | str:
     """Run agent-entry.py with run_dir/launch.json; save stdout to transcript.
 
     run_dir is mounted at /run/factory and must hold launch.json and the
@@ -76,7 +78,8 @@ def run_agent(cfg: Config, *, name: str, run_dir: Path, secrets_dir: Path,
     state_dir, (host directory, path in the container), keeps the agent
     runtime's state directory after the container is gone, so the controller
     can collect a refreshed login from it.
-    Returns the exit status, or None if it was stopped for running too long.
+    Returns the exit status, or watch.TIMEOUT / watch.IDLE if it was stopped
+    for running too long or for going quiet (see watch.wait).
 
     With interactive_argv, run that command on the terminal instead (for
     `factoryctl login`), with no launch spec and no transcript.
@@ -97,10 +100,6 @@ def run_agent(cfg: Config, *, name: str, run_dir: Path, secrets_dir: Path,
     log.info("starting agent container %s", name)
     with open(transcript, "wb") as out:
         proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
-        try:
-            return proc.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            log.warning("agent container %s hit its time limit; stopping it", name)
-            subprocess.run(["podman", "stop", "-t", "30", name], capture_output=True)
-            proc.wait()
-            return None
+        return watch.wait(proc, transcript, timeout_s=timeout_s, idle_s=idle_s,
+                          stop=lambda: subprocess.run(["podman", "stop", "-t", "30", name],
+                                                      capture_output=True))

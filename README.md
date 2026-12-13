@@ -27,6 +27,7 @@ and open pull requests for the maintainer to review, merge and deploy.
 | `images/agent/` | The agent container image, its install script (shared with the VM base image) and `agent-entry.py` |
 | `bin/factoryctl` | The command line (inside the container) |
 | `tests/` | Offline tests: `python3 -m unittest discover -s tests` |
+| `.github/workflows/checks.yml` | CI: the offline tests, shellcheck and py_compile on every PR and push to main |
 
 ## Running it
 
@@ -51,6 +52,7 @@ deploy/factory.sh ctl run-now --prioritize-only
 deploy/factory.sh ctl run-now --item dirac-institute/middle-earth-ztf#12
 deploy/factory.sh ctl sandbox --repo middle-earth-service-example   # a VM to look around in
 deploy/factory.sh ctl notify "hello"        # test Slack
+deploy/factory.sh ctl usage                 # Claude plan usage now, and per recent session
 deploy/factory.sh ctl show-prompt coder     # see what an agent is told
 ```
 
@@ -65,6 +67,8 @@ kept 60 days, and the oldest are deleted sooner while all runs together
 take more than 10 GB (`KEEP_RUNS_DAYS` and `KEEP_RUNS_GB` in
 `factory/cycle.py`). Each run's Slack summary ends with the state
 directory's size, the runs' share of it, and the free disk.
+`plan-usage.jsonl` in the state directory has the Claude plan usage before
+and after every agent session, kept indefinitely (DESIGN.md, "Plan usage").
 
 The kanban board is [project 7](https://github.com/orgs/dirac-institute/projects/7)
 (DESIGN.md, "The kanban board"). It is the work queue: coding sessions take

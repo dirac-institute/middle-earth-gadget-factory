@@ -7,6 +7,7 @@ safe to run anywhere (including on the production host).
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,7 +18,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from factory import agents, autonomy, board, config, cycle, prompts, scheduler, workqueue  # noqa: E402
+from factory import (agents, autonomy, board, config, cycle, prompts, scheduler,  # noqa: E402
+                     usage, watch, workqueue)
 from factory.providers.base import SessionResult  # noqa: E402
 
 RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n'
@@ -26,6 +28,12 @@ RESULT = '{{"type":"result","subtype":"success","is_error":false,"result":{}}}\n
 def login(access):
     return json.dumps({"claudeAiOauth": {"accessToken": access, "refreshToken": "r-" + access,
                                          "expiresAt": 0, "refreshTokenExpiresAt": 4102444800000}})
+
+
+def plan_reading(five, week, five_reset="2026-12-05T06:00:00.123+00:00",
+                 week_reset="2026-12-10T00:00:00+00:00"):
+    return {"five_hour": float(five), "seven_day": float(week),
+            "five_hour_resets_at": five_reset, "seven_day_resets_at": week_reset}
 
 
 def protected_github(unprotected=(), bypass="never"):
@@ -52,6 +60,18 @@ class Base(unittest.TestCase):
             self.cfg = config.load()
         self.cfg.queue_issue = "o/factory#1"
         self.cfg.project = 0        # the board tests turn it on
+        # The plan's usage, as the (faked) usage endpoint reports it: plenty
+        # of room unless a test changes it.
+        self.plan = plan_reading(10, 20)
+        usage = mock.patch("factory.providers.claude_code.ClaudeCode.plan_usage",
+                           side_effect=lambda secrets: self.plan_now())
+        usage.start()
+        self.addCleanup(usage.stop)
+
+    def plan_now(self):
+        if isinstance(self.plan, Exception):
+            raise self.plan
+        return dict(self.plan)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -64,14 +84,17 @@ class TestPieces(Base):
         self.assertIn("Bash(gh pr merge:*)", autonomy.deny_rules(self.cfg.autonomy))
         self.assertIn("Edit(**/config/autonomy.toml)", autonomy.deny_rules(self.cfg.autonomy))
         p = prompts.render(self.cfg, "coder", REPO="o/r", REPO_NAME="r", ITEM_REF="o/r#1",
-                           WORKSPACE=prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h"),
+                           WORKSPACE=prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h",
+                                                    SVC_USER="astro-r"),
                            ITEM_NUMBER="1", ITEM_KIND="issue", ITEM_TITLE="@NOT_A_PLACEHOLDER@",
                            ITEM_URL="u", ITEM_NOTE="n", ITEM_BLOCKERS="none")
         self.assertIn(text, p)
         self.assertIn("@NOT_A_PLACEHOLDER@", p)
 
     def test_workspace_fragments_fill_completely(self):
-        vm = prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h.example.edu")
+        vm = prompts.fragment("workspaces/vm", REPO_NAME="r", FQDN="h.example.edu",
+                              SVC_USER="astro-r")
+        self.assertIn("runuser -u astro-r", vm)
         self.assertIn("h.example.edu", vm)
         box = prompts.fragment("workspaces/container", REPO_NAME="r")
         self.assertIn("/work/r", box)
@@ -114,8 +137,16 @@ class TestPieces(Base):
         self.assertEqual((gpu.workspace, gpu.vm_name, gpu.fqdn, gpu.svc_user),
                          ("generic", "gpu", "gpu.sandbox.test", "astro-gpu"))
         self.assertTrue(any("No GPU" in line for line in gpu.not_faithful))
+        # service-example has no production host (issue #39): generic, with
+        # the identity its sandbox always had, and a line saying so.
+        ex = self.cfg.repo("dirac-institute/middle-earth-service-example")
+        self.assertEqual((ex.workspace, ex.vm_name, ex.fqdn, ex.svc_user, ex.svc_uid, ex.svc_gid),
+                         ("generic", "example", "example.astro.washington.edu",
+                          "astro-example", 1900001, 2100001))
+        self.assertTrue(any("no production host" in line for line in ex.not_faithful))
         self.assertEqual([r.name for r in self.cfg.repos if r.workspace == "generic"],
-                         ["middle-earth-postgres", "middle-earth-gpu", "idac-uw-dtn"])
+                         ["middle-earth-service-example", "middle-earth-postgres",
+                          "middle-earth-gpu", "idac-uw-dtn"])
         # LSDB has no token yet (factory issue #9).
         self.assertEqual(self.cfg.repo("lincc-frameworks/middle-earth-lsdb").workspace, "none")
 
@@ -161,6 +192,13 @@ class TestPieces(Base):
                                                              return_value=self.cfg):
                 self.assertEqual(main(["show-prompt", "coder", "--workspace", ws]), 0)
             self.assertIn("## Where you are", out.getvalue())
+        # The prioritizer's prompt, with sample values, also renders in full
+        # (render() raises on a placeholder left unfilled).
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch("factory.config.load",
+                                                         return_value=self.cfg):
+            self.assertEqual(main(["show-prompt", "prioritizer"]), 0)
+        self.assertIn("/run/factory/out/board.json", out.getvalue())
 
     def test_missing_placeholder_is_an_error(self):
         with self.assertRaises(ValueError):
@@ -171,6 +209,11 @@ class TestPieces(Base):
         for repo in [r for r in self.cfg.repos if r.in_vm]:
             text = agents.sandbox_user_data(self.cfg, repo).replace("@SSH_PUBKEY@", "ssh-ed25519 AAAA k")
             self.assertEqual(re.findall(r"@[A-Z_]+@", text), [], repo.name)
+            # /service/shire is an NFS mount with root_squash, as on production
+            # (factory issue #11), not a plain directory.
+            self.assertRegex(text, r"/srv/nfs/shire 127\.0\.0\.1\([^)]*\broot_squash\b")
+            self.assertNotIn("no_root_squash", text)
+            self.assertRegex(text, r"127\.0\.0\.1:/srv/nfs/shire /service/shire nfs ")
             try:
                 import yaml
             except ImportError:
@@ -182,6 +225,15 @@ class TestPieces(Base):
             self.assertIn("ProxyPass", files["/etc/httpd/conf.d/zz-sandbox-host.conf"])
             self.assertNotIn("<VirtualHost", files["/etc/httpd/conf.d/ssl.conf"])
             self.assertIn("setenforce 0", str(data["runcmd"]))
+            fstab = next(f for f in data["write_files"] if f["path"] == "/etc/fstab")
+            self.assertTrue(fstab["append"])
+            runcmd = [list(map(str, c)) for c in data["runcmd"]]
+            # Ownership is set on the server side, before mounting: root
+            # can't chown through root_squash.
+            chown = runcmd.index(["chown", f"{repo.svc_user}:{repo.svc_user}", "/srv/nfs/shire"])
+            self.assertLess(chown, runcmd.index(["mount", "/service/shire"]))
+            self.assertLess(runcmd.index(["systemctl", "enable", "--now", "nfs-server"]),
+                            runcmd.index(["mount", "/service/shire"]))
 
     def test_queue_from_board(self):
         cards = [card(1, "Triage"), card(2, "Ready"), card(3, "Ready", state="CLOSED"),
@@ -304,7 +356,7 @@ class TestRun(Base):
     """A whole run, with each outside system replaced by a fake."""
 
     def fake_container(self, cfg, *, name, run_dir, secrets_dir, transcript, timeout_s,
-                       state_dir=None, interactive_argv=None):
+                       idle_s=0, state_dir=None, interactive_argv=None):
         spec = json.loads((run_dir / "launch.json").read_text())
         # Secrets are on a tmpfs directory and only the ones asked for.
         self.assertTrue(str(secrets_dir).startswith("/dev/shm/"))
@@ -474,6 +526,31 @@ class TestRun(Base):
                       gh.comment.call_args_list[-1][0][2])
         self.assertIn("4 coding session(s)", post.call_args[0][1])
 
+    def test_idle_session_is_stopped_and_its_card_goes_back_to_ready(self):
+        gh, project = self.github(), self.board()
+        limits = {}
+
+        def container(cfg, *, name, transcript, timeout_s, idle_s=0, **kw):
+            limits[name] = idle_s
+            if name.startswith("factory-coder-"):
+                transcript.write_text('{"type":"system"}\n')     # then nothing more
+                return watch.IDLE
+            return self.fake_container(cfg, name=name, transcript=transcript,
+                                       timeout_s=timeout_s, idle_s=idle_s, **kw)
+
+        self.run_session(gh, project, container=container)
+        # Each agent's idle limit comes from its config (30 minutes as shipped);
+        # the health check has none.
+        self.assertEqual(limits["factory-prioritizer-opening"], 30 * 60)
+        coder = [n for n in limits if n.startswith("factory-coder-")]
+        self.assertEqual([limits[n] for n in coder], [30 * 60])
+        self.assertEqual(limits["factory-health-check"], 0)
+        self.assertEqual(project.card("dirac-institute/middle-earth-gadget-factory#9").status,
+                         "Ready")
+        said = [c[0][2] for c in gh.comment.call_args_list
+                if c[0][1] == 9 and "ended **idle**" in c[0][2]]
+        self.assertEqual(len(said), 1)
+
     def test_card_moved_during_a_session_is_left_alone(self):
         gh, project = self.github(), self.board()
         self.cfg.max_coding_sessions = 1
@@ -539,6 +616,126 @@ class TestRun(Base):
         self.run_session(gh, project, run={"item": "dirac-institute/middle-earth-ztf#12"})
         self.assertEqual(self.calls, ["factory-health-check"])      # no prioritizer
         self.assertEqual(project.card("dirac-institute/middle-earth-ztf#12").status, "Needs review")
+
+    # ── the plan-usage gate (factory/usage.py) ──────────────────────────────
+
+    def usage_records(self):
+        return usage.load(self.cfg.state_dir)
+
+    def test_usage_is_recorded_and_reported(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 1
+        post = self.run_session(gh, project)
+        recs = self.usage_records()
+        self.assertEqual([(r["kind"], r["label"], r["item"]) for r in recs],
+                         [("prioritizer", "prioritizer-opening", ""),
+                          ("coder", "coder-1", "dirac-institute/middle-earth-ztf#12"),
+                          ("prioritizer", "prioritizer-closing", "")])
+        self.assertEqual(recs[1]["before"]["five_hour"], 10.0)
+        self.assertEqual(recs[1]["five_hour_used"], 0.0)
+        summary = post.call_args[0][1]
+        self.assertIn("Plan usage: 5-hour window 10% → 10% (+0), week 20% → 20% (+0).", summary)
+        self.assertIn("coder-1 dirac-institute/middle-earth-ztf#12 +0", summary)
+        self.assertNotIn("held back", summary)
+
+    def test_gate_stops_coding_when_the_window_fills(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 6
+        # Pinned so the arithmetic below doesn't follow config/factory.toml.
+        self.cfg.usage_five_hour_buffer = 15
+        self.plan = plan_reading(30, 20)
+
+        def sandbox(ctx, agent, *, label, prompt, repo, extra_env=None):
+            self.sandboxed.append((repo.name, label))
+            self.plan = plan_reading(self.plan["five_hour"] + 20, self.plan["seven_day"] + 2)
+            return agents.Outcome(SessionResult(True, "FACTORY_RESULT: worked", False), "worked",
+                                  ctx.run_dir / f"{label}.jsonl")
+
+        post = self.run_session(gh, project, sandbox=sandbox)
+        # Needs: 15 (a coder's default) + 5 (the closing pass) + 15 buffer at
+        # 30%; then the 20 the first session took (the opening pass, just
+        # recorded, took 0), at 50%; at 70%, no room.
+        self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1"),
+                                          ("middle-earth-service-example", "coder-2")])
+        self.assertEqual(self.calls[-1], "factory-prioritizer-closing")
+        # The third card wasn't started.
+        self.assertEqual(project.card("dirac-institute/middle-earth-gadget-factory#9").status,
+                         "Ready")
+        recs = self.usage_records()
+        self.assertEqual([r.get("five_hour_used") for r in recs], [0.0, 20.0, 20.0, 0.0])
+        self.assertEqual([r.get("week_used") for r in recs], [0.0, 2.0, 2.0, 0.0])
+        summary = post.call_args[0][1]
+        self.assertIn("5-hour window 30% → 70% (+40), week 20% → 24% (+4)", summary)
+        self.assertIn("Sessions held back: no room in the plan for a coder session: "
+                      "5-hour window 70% + 20 + 15 buffer", summary)
+
+    def test_gate_learns_from_recorded_sessions(self):
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 1
+        self.cfg.usage_five_hour_buffer = 15    # pinned, as above
+        self.cfg.state()
+        old = {"kind": "coder", "label": "coder-1", "five_hour_used": 45.0, "week_used": 1.0}
+        (self.cfg.state_dir / usage.RECORD).write_text(json.dumps(old) + "\n" + "not json\n")
+        # 41 + 45 + 15 > 100 (the opening pass, just recorded, took 0).
+        self.plan = plan_reading(41, 20)
+        post = self.run_session(gh, project)
+        self.assertEqual(self.sandboxed, [])
+        self.assertIn("coder 45/1 (max of last 1)", post.call_args[0][1])
+
+    def test_usage_command(self):
+        import contextlib
+        import io
+        from factory.__main__ import main
+        gh, project = self.github(), self.board()
+        self.cfg.max_coding_sessions = 1
+        self.run_session(gh, project)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch("factory.config.load",
+                                                         return_value=self.cfg):
+            self.assertEqual(main(["usage", "5"]), 0)
+        text = out.getvalue()
+        self.assertIn("now: 5-hour window 10%, week 20%", text)
+        self.assertIn("coder-1", text)
+        self.assertIn("dirac-institute/middle-earth-ztf#12", text)
+        self.assertIn("coder: 5-hour window per session, last 1: median 0, max 0", text)
+
+    def test_gate_keeps_the_week_buffer(self):
+        gh, project = self.github(), self.board()
+        self.plan = plan_reading(0, 70)         # 70 + 1 + 30 > 100: not even the prioritizer
+        post = self.run_session(gh, project)
+        self.assertEqual(self.calls, ["factory-health-check"])
+        self.assertEqual(self.sandboxed, [])
+        self.assertIn("no room in the plan for a prioritizer session", post.call_args[0][1])
+        self.assertEqual(self.usage_records(), [])
+
+    def test_no_usage_reading_holds_sessions_back_and_is_reported_once(self):
+        gh, project = self.github(), self.board()
+        self.plan = RuntimeError("HTTP Error 500")
+        post = self.run_session(gh, project)
+        self.assertEqual(self.calls, ["factory-health-check"])
+        needs = [c[0][1] for c in post.call_args_list if "needs you" in c[0][1]]
+        self.assertEqual(len(needs), 1)
+        self.assertIn("couldn't read the Claude plan usage", needs[0])
+        self.assertIn("gate = false", needs[0])
+        self.assertIn("Plan usage: unavailable (RuntimeError: HTTP Error 500)", post.call_args[0][1])
+        # The next run doesn't repeat the message; one that can read it says so.
+        post = self.run_session(gh, project)
+        self.assertFalse([c for c in post.call_args_list if "needs you" in c[0][1]])
+        self.plan = plan_reading(10, 20)
+        post = self.run_session(gh, project)
+        self.assertTrue([c for c in post.call_args_list if "plan usage again" in c[0][1]])
+
+    def test_gate_off_runs_anyway_and_still_reports(self):
+        gh, project = self.github(), self.board()
+        self.cfg.usage_gate = False
+        self.cfg.max_coding_sessions = 1
+        self.plan = RuntimeError("HTTP Error 500")
+        post = self.run_session(gh, project)
+        self.assertEqual(self.sandboxed, [("middle-earth-ztf", "coder-1")])
+        self.assertFalse([c for c in post.call_args_list if "needs you" in c[0][1]])
+        self.plan = plan_reading(99, 99)
+        post = self.run_session(gh, project)
+        self.assertIn("Plan usage: 5-hour window 99%", post.call_args[0][1])
 
     def test_missing_secret_aborts_and_notifies(self):
         (self.cfg.secrets_dir / "claude-credentials.json").unlink()
@@ -634,6 +831,113 @@ class TestRun(Base):
             cycle.run(self.cfg, "login-check")
         self.assertEqual((self.cfg.secrets_dir / "claude-credentials.json").read_text(), before)
 
+
+
+class TestUsage(unittest.TestCase):
+    """factory/usage.py's arithmetic, and the provider's endpoint call."""
+
+    def test_used_within_one_window(self):
+        a, b = plan_reading(10, 20), plan_reading(35, 24, five_reset="2026-12-05T06:00:00.9+00:00")
+        self.assertEqual(usage.used([a, b]), 25)
+        self.assertEqual(usage.used([a, b], "seven_day"), 4)
+
+    def test_used_across_a_window_reset(self):
+        # 80% -> the window resets -> 10%: 10 points used, not -70.
+        a = plan_reading(80, 20, five_reset="2026-12-05T01:00:00+00:00")
+        b = plan_reading(10, 21, five_reset="2026-12-05T06:00:00+00:00")
+        self.assertEqual(usage.used([a, b]), 10)
+        # A window not open yet (0%, no reset time) that opens.
+        closed = plan_reading(0, 20, five_reset=None)
+        self.assertEqual(usage.used([closed, b]), 10)
+        self.assertEqual(usage.used([]), 0)
+
+    def test_need_uses_recent_sessions_of_the_kind(self):
+        hist = [{"kind": "coder", "five_hour_used": 30, "week_used": 2}] + \
+               [{"kind": "coder", "five_hour_used": 5, "week_used": 1}] * usage.HISTORY + \
+               [{"kind": "prioritizer", "five_hour_used": 50, "week_used": 9},
+                {"kind": "coder", "label": "no readings"}]
+        self.assertEqual(usage.need(hist, "coder"), (5, 1, usage.HISTORY))
+        self.assertEqual(usage.need(hist, "prioritizer"), (50, 9, 1))
+        self.assertEqual(usage.need([], "coder"), (*usage.DEFAULT_NEED["coder"], 0))
+
+    def test_parse_usage(self):
+        from factory.providers.claude_code import parse_usage
+        got = parse_usage({"five_hour": {"utilization": 12.5, "resets_at": "t5"},
+                           "seven_day": None, "extra_usage": {}})
+        self.assertEqual(got, {"five_hour": 12.5, "five_hour_resets_at": "t5",
+                               "seven_day": 0.0, "seven_day_resets_at": None})
+        for bad in [{}, {"five_hour": {}}, [],
+                    {"five_hour": {"utilization": "x"}, "seven_day": {}}]:
+            with self.assertRaises(RuntimeError):
+                parse_usage(bad)
+
+    def test_endpoint_call(self):
+        import io
+        from factory.providers.claude_code import USAGE_URL, ClaudeCode
+        from factory.secrets import Secrets
+        fresh = json.loads(login("tok"))
+        fresh["claudeAiOauth"]["expiresAt"] = 4102444800000
+        secrets = Secrets({"claude-credentials.json": json.dumps(fresh)}, {})
+        reply = io.BytesIO(json.dumps({"five_hour": {"utilization": 7, "resets_at": "t"},
+                                       "seven_day": {"utilization": 3, "resets_at": "w"}}).encode())
+        with mock.patch("urllib.request.urlopen", return_value=reply) as urlopen:
+            got = ClaudeCode("1").plan_usage(secrets)
+        req = urlopen.call_args[0][0]
+        self.assertEqual(req.full_url, USAGE_URL)
+        self.assertEqual(req.get_header("Authorization"), "Bearer tok")
+        self.assertEqual((got["five_hour"], got["seven_day"]), (7.0, 3.0))
+        # An expired access token isn't used (only Claude Code refreshes it).
+        expired = Secrets({"claude-credentials.json": login("old")}, {})
+        with mock.patch("urllib.request.urlopen") as urlopen, \
+                self.assertRaisesRegex(RuntimeError, "expired"):
+            ClaudeCode("1").plan_usage(expired)
+        urlopen.assert_not_called()
+
+
+class TestWatch(unittest.TestCase):
+    """watch.wait with real (tiny) child processes in place of agent sessions."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.transcript = Path(self.tmp.name) / "t.jsonl"
+        self.stopped = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_child(self, code, **limits):
+        """Run python code with stdout to the transcript, as a session is run."""
+        with open(self.transcript, "wb") as out:
+            proc = subprocess.Popen([sys.executable, "-u", "-c", code], stdout=out)
+
+            def stop():
+                self.stopped += 1
+                proc.kill()
+            return watch.wait(proc, self.transcript, stop=stop, poll_s=0.05, **limits)
+
+    def test_finished_session_returns_its_status(self):
+        self.assertEqual(self.run_child("print('hi'); raise SystemExit(3)",
+                                        timeout_s=30, idle_s=10), 3)
+        self.assertEqual(self.stopped, 0)
+
+    def test_quiet_session_is_stopped_as_idle(self):
+        self.assertEqual(self.run_child("import time; print('start'); time.sleep(30)",
+                                        timeout_s=30, idle_s=0.5), watch.IDLE)
+        self.assertEqual(self.stopped, 1)
+
+    def test_session_still_writing_is_not_idle(self):
+        # Output every 0.1s for 1.5s: never quiet for the 0.5s idle limit.
+        code = "import time\nfor i in range(15):\n    print(i); time.sleep(0.1)"
+        self.assertEqual(self.run_child(code, timeout_s=30, idle_s=0.5), 0)
+        self.assertEqual(self.stopped, 0)
+
+    def test_busy_session_hits_the_time_limit(self):
+        code = "import time\nwhile True:\n    print('x'); time.sleep(0.05)"
+        self.assertEqual(self.run_child(code, timeout_s=0.5, idle_s=10), watch.TIMEOUT)
+        self.assertEqual(self.stopped, 1)
+
+    def test_idle_check_off(self):
+        self.assertEqual(self.run_child("import time; time.sleep(0.5)", timeout_s=30, idle_s=0), 0)
 
 
 class TestRulesetCheck(unittest.TestCase):
@@ -953,7 +1257,7 @@ class TestBoard(Base):
         self.assertEqual(rc("needs-input", set(), True), "Blocked")
         self.assertEqual(rc("nothing-to-do", set(), False), "Triage")
         self.assertEqual(rc("nothing-to-do", {"blocked"}, False), "Blocked")
-        for failed in ("blocked", "timeout", "no-result", "sandbox-failed"):
+        for failed in ("blocked", "timeout", "idle", "no-result", "sandbox-failed"):
             self.assertEqual(rc(failed, {"blocked"}, True), "Ready")
 
     def test_notes(self):
