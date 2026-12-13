@@ -41,7 +41,8 @@ min_minutes_for_session = 60
 # At most this many coding sessions per run. Only one agent ever runs at a time.
 # Sessions take 3-30 minutes, and a work session should use a good share of
 # the plan's 5-hour usage window, which has reset by the night's session.
-# (Usage isn't measured yet: factory issues #4 and #34.)
+# The plan-usage gate ([usage] below) also stops the run when the plan is
+# nearly used up.
 max_coding_sessions = 6
 # Every this many minutes, add any new open issues and PRs to the kanban board
 # ([github] project), in Triage. No agent and no Claude usage: a few GitHub
@@ -68,6 +69,29 @@ git_email = "gadget-factory@users.noreply.github.com"
 # Post a summary of each run (failures are always posted).
 post_run_summary = true
 
+[usage]
+# The Claude plan's usage limits, which the factory shares with the
+# maintainer's own use: a rolling 5-hour window and a week. Before every
+# agent session the controller reads how much of each is used (the numbers
+# /usage shows in Claude Code) and starts the session only if this holds
+# for both:
+#
+#   used now + the most a recent session of that kind used + buffer <= 100%
+#
+# Each session's usage is recorded in plan-usage.jsonl in the state
+# directory, and each run's summary in Slack says what the run used.
+# See factory/usage.py.
+#
+# true: hold sessions back when there's no room, or no reading at all (the
+# usage endpoint isn't a documented API; Slack says when it fails).
+# false: run anyway, but still record and report the usage.
+gate = true
+# Percentage points of the 5-hour window to leave unused.
+five_hour_buffer = 10
+# Percentage points of the week to leave unused. Larger, because running out
+# of the week locks the maintainer out of Claude for days.
+week_buffer = 30
+
 [agent_runtime]
 # Which AI runtime runs the agents. "claude-code" is the only one so far; see
 # factory/providers/ to add another.
@@ -76,15 +100,22 @@ provider = "claude-code"
 # Pinned, so an update is a reviewed change: bump it here and redeploy.
 claude_code_version = "2.1.336"
 
+# Limits for each agent's sessions. A session is stopped when it reaches
+# max_turns, or runs time_limit_minutes in all, or its transcript gets no new
+# events for idle_minutes (stuck: a hung command, a lost connection). Keep
+# idle_minutes well above 10, the longest one command may run without
+# output. 0 turns the idle check off. Default 30.
 [agents.prioritizer]
 model = "opus"
 max_turns = 200
 time_limit_minutes = 45
+idle_minutes = 30
 
 [agents.coder]
 model = "opus"
 max_turns = 600
 time_limit_minutes = 120
+idle_minutes = 30
 
 [sandbox]
 # Upstream cloud image the sandbox base image is built from. Same OS release
@@ -152,12 +183,19 @@ svc_gid = 2121734450
 [[repos]]
 name = "middle-earth-service-example"
 github = "dirac-institute/middle-earth-service-example"
-workspace = "vm"
+# Generic: there is no real service-example VM (factory issue #39), so
+# nothing for the sandbox to stand in for. The sandbox IS its environment.
+# It keeps the identity it has always had in the sandbox (made up, but
+# shaped like a real service's), so earlier sessions' notes still match.
+workspace = "generic"
 vm_name = "example"
 fqdn = "example.astro.washington.edu"
 svc_user = "astro-example"
 svc_uid = 1900001
 svc_gid = 2100001
+not_faithful = [
+    "There is no production host: this repo is the template real services are copied from, and this sandbox is the only place it runs. Nobody deploys it after merging, so testing here is all the testing a change gets besides review. Under Not tested here, list what would act differently on a real service VM (the NFS share, a reboot, real certificates, other hosts), for the services that copy it.",
+]
 
 [[repos]]
 name = "middle-earth-ztf"
@@ -184,8 +222,8 @@ workspace = "generic"
 vm_name = "mpg"
 not_faithful = [
     "/data is a directory on the root disk, not the separate data partition: init.sh refuses to go on unless it is a mount point (`mount --bind /data /data` makes it one, for testing only).",
-    "/service/shire is a local directory, not the NFS share (root_squash, off-VM): init.sh's mount-point check needs the same bind-mount trick, and backups land on the VM's own disk.",
-    "No NFS or other network mounts at all, so boot ordering against remote filesystems (remote-fs.target) can't be seen in action; check the unit files and `systemctl show` output instead of a reboot.",
+    "/service/shire is an NFS mount with root_squash like production's, but served by the VM itself over loopback, so backups land on the VM's own disk and a slow or unreachable NFS server can't be seen.",
+    "Rebooting ends the session, so boot ordering against remote filesystems (remote-fs.target, the /service/shire mount) can't be seen in action; check the unit files and `systemctl show` output instead of a reboot.",
     "The VM has the sandbox's CPU and memory, not mpg's, and no real database or backup history: restore and restore-test paths only work against data you create here.",
     "Nothing outside the VM connects to it: no clients on port 5432, and the gadget monitor doesn't poll its metrics ports.",
 ]
@@ -223,7 +261,7 @@ svc_user = "astro-dtn"
 svc_uid = 1725455
 svc_gid = 2121725455
 not_faithful = [
-    "/service/shire is a local directory, not the NFS share from shire (root_squash): stand-in secrets go there as SECRETS.md lays out, owned by astro-dtn, with dummy contents; init.sh's mount-point checks need `mount --bind /service/shire /service/shire` (for testing only).",
+    "/service/shire is an NFS mount with root_squash like the share from shire, but served by the VM itself and empty: stand-in secrets go there as SECRETS.md lays out, written as astro-dtn, with dummy contents.",
     "No shire xrootd backend (shire.infiniband:1095): the xrootdfs FUSE units can't mount /mnt/globus/shire and shiren, so init.sh exits at its \"FUSE mounts active\" check (run the sections after it by hand), and verify.sh's backend write round-trip and --gsi-write fail. Never point anything at the real shire.",
     "No real certificates: no InCommon IGTF host certificate, no VOMS credentials, no Globus deployment key. A self-signed stand-in in hostcert.pem/hostkey.pem lets xrootd load its TLS config; GSI/VOMS authorization, TPC, and any client validating the chain can't be tested.",
     "No Globus: the GCS container can't register or reach Globus's servers, and must not be set up against the real endpoint (`globus-connect-server node setup` and the like). Check compose.globus.yaml and the gcs-node-init files by reading them, `podman compose config`, and building the image.",

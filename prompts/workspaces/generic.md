@@ -27,9 +27,17 @@ What every sandbox VM has:
 - podman and podman-compose installed, as on production;
 - Apache on ports 80/443 forwarding to `127.0.0.1:8080`, like IT's reverse
   proxy, with a self-signed certificate (`curl -k https://@FQDN@/`);
-- `/service/shire`: an empty local directory owned by the service account,
-  not the NFS share. Create stand-in secrets there, with dummy values, as
-  the repo's `SECRETS.md` describes. Never try to get the real ones.
+- `/service/shire`: an NFS mount with root_squash, as on production, but
+  empty, and served by an NFS server on this VM itself (from
+  `/srv/nfs/shire`), not by the real one. Root can't read or write the
+  service account's files there, exactly as on production: that's on
+  purpose, so you see the permission failures production would give.
+  Create stand-in secrets, with dummy values, as the repo's `SECRETS.md`
+  describes, writing them as the service account
+  (`runuser -u @SVC_USER@ -- ...`). Never try to get the real ones. Don't work around
+  root_squash through `/srv/nfs/shire` in what you test or commit: code
+  that only works that way fails on production. If `findmnt
+  /service/shire` shows nothing, the NFS setup failed; say so in the PR.
 
 **What isn't faithful to production for this repository:**
 

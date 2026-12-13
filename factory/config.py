@@ -73,6 +73,8 @@ class AgentSettings:
     model: str = ""
     max_turns: int = 200
     time_limit_minutes: int = 60
+    # Stop a session whose transcript hasn't grown for this long; 0: never.
+    idle_minutes: int = 30
 
 
 @dataclass
@@ -97,6 +99,10 @@ class Config:
     repos: list[Repo]
     autonomy: dict = field(default_factory=dict)
     egress: dict = field(default_factory=dict)   # config/egress.toml (egress.py)
+    # [usage]: the plan-usage gate (factory/usage.py).
+    usage_gate: bool = True
+    usage_five_hour_buffer: float = 15.0
+    usage_week_buffer: float = 30.0
 
     def repo(self, github: str) -> Repo | None:
         for r in self.repos:
@@ -129,6 +135,7 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
     state_dir = os.environ.get("FACTORY_STATE_DIR", raw["paths"]["state_dir"])
 
     sched, gh, rt = raw["schedule"], raw["github"], raw["agent_runtime"]
+    usage = raw.get("usage", {})
     return Config(
         secrets_dir=Path(secrets_dir),
         state_dir=Path(state_dir),
@@ -152,4 +159,7 @@ def load(config_dir: Path = CONFIG_DIR) -> Config:
         repos=[Repo(**r) for r in raw.get("repos", [])],
         autonomy=autonomy,
         egress=egress,
+        usage_gate=bool(usage.get("gate", True)),
+        usage_five_hour_buffer=float(usage.get("five_hour_buffer", 15)),
+        usage_week_buffer=float(usage.get("week_buffer", 30)),
     )

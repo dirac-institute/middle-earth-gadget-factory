@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import agents, board, egress, notify, prompts, providers, workqueue
+from . import agents, board, egress, notify, prompts, providers, usage, workqueue
 from .config import WORKSPACES, Config, Repo
 from .github import GitHub, GitHubError, split_ref
 from .sandbox import base_image
@@ -87,9 +87,10 @@ def run_lock(cfg: Config):
 
 def new_context(cfg: Config, run_dir: Path) -> agents.RunContext:
     notify.configure(cfg.state())
-    return agents.RunContext(cfg=cfg, secrets=Secrets.load(cfg.secrets_dir),
-                             provider=providers.get(cfg), run_dir=run_dir,
-                             deadline=time.monotonic() + cfg.run_limit_minutes * 60)
+    secrets, provider = Secrets.load(cfg.secrets_dir), providers.get(cfg)
+    return agents.RunContext(cfg=cfg, secrets=secrets, provider=provider, run_dir=run_dir,
+                             deadline=time.monotonic() + cfg.run_limit_minutes * 60,
+                             meter=usage.Meter(cfg, provider, secrets, run_dir.name))
 
 
 def run(cfg: Config, kind: str = "session", *, item: str | None = None) -> bool:
@@ -311,8 +312,13 @@ def prioritize(ctx: agents.RunContext, project: board.Project, pass_name: str,
         SIZES=", ".join(view.sizes), BOARD_FILE="/run/factory/out/board.json",
     )
     label = f"prioritizer-{pass_name}"
+    room = ctx.meter.check(["prioritizer"])
+    if not room.ok:
+        log.warning("skipping the prioritizer pass (%s): %s", pass_name, room.why)
+        return
     outcome = agents.run_in_container(ctx, agents.AGENT_TYPES["prioritizer"], label=label,
                                       prompt=prompt, workdir="/work", clone=clone)
+    ctx.meter.record("prioritizer", label, room.reading)
     _check_session(ctx, outcome, f"prioritization agent ({pass_name})")
     board_after(ctx, view, ctx.run_dir / label / "out" / "board.json")
 
@@ -324,7 +330,8 @@ def _check_session(ctx: agents.RunContext, outcome: agents.Outcome, who: str) ->
                            "factory runs are on hold until the login is renewed",
                            ctx.provider.refresh_instructions(), key=LOGIN)
         raise RunAborted(f"{who}: login refused")
-    log.info("%s finished: ok=%s result=%s %s", who, s.ok, outcome.result or "(none)", s.detail)
+    log.info("%s finished: ok=%s result=%s%s %s", who, s.ok, outcome.result or "(none)",
+             f" (stopped: {outcome.stopped})" if outcome.stopped else "", s.detail)
     if s.text:
         log.info("%s summary:\n%s", who, s.text)
 
@@ -345,7 +352,8 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
     first entry not tried yet in this run is taken. With a project, each
     item's card goes to In progress for its session and then to the column
     its result calls for. reserve_minutes is kept free at the end of the run
-    (for the closing prioritization).
+    (for the closing prioritization; with it, the plan-usage gate keeps
+    room for that pass too).
     """
     cfg = ctx.cfg
     results, tried = [], set()
@@ -372,6 +380,10 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
         if repo.github.lower() in ctx.unprotected:
             log.warning("skipping %s: its default branch isn't protected by a ruleset", entry.ref)
             continue
+        room = ctx.meter.check(["coder"] + (["prioritizer"] if reserve_minutes else []))
+        if not room.ok:
+            log.info("stopping: %s", ctx.meter.stopped)
+            break
         try:
             item = gh.item(entry.repo, entry.number)
         except GitHubError as e:
@@ -395,6 +407,7 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
                          entry.ref, ", ".join(blockers))
 
         n = len(results) + 1
+        label = f"coder-{n}"
         kind = "pull request" if "pull_request" in item else "issue"
         prompt = prompts.render(
             cfg, "coder", REPO=repo.github, REPO_NAME=repo.name,
@@ -410,22 +423,24 @@ def code(ctx: agents.RunContext, gh: GitHub, project: board.Project | None, queu
         try:
             if repo.workspace == "container":
                 outcome = agents.run_in_container(
-                    ctx, coder, label=f"coder-{n}", prompt=prompt, workdir=f"/work/{repo.name}",
+                    ctx, coder, label=label, prompt=prompt, workdir=f"/work/{repo.name}",
                     clone=[{"repo": repo.github, "dest": f"/work/{repo.name}"}])
             else:       # "vm" or "generic": both are sandbox VMs
-                outcome = agents.run_in_sandbox(ctx, coder, label=f"coder-{n}",
+                outcome = agents.run_in_sandbox(ctx, coder, label=label,
                                                 prompt=prompt, repo=repo)
         except SandboxError as e:
+            ctx.meter.record("coder", label, room.reading, item=entry.ref)
             notify.needs_human(ctx.secrets, f"a sandbox VM failed for {entry.ref}: {e}",
                                f"see {ctx.run_dir}/run.log; try `factoryctl sandbox --repo {repo.name}`",
                                key="sandbox")
             where = finish_card(ctx, gh, project, card, entry, item, "sandbox-failed")
             results.append((entry, "sandbox-failed", where))
             break
+        ctx.meter.record("coder", label, room.reading, item=entry.ref)
         _check_session(ctx, outcome, f"coding agent ({entry.ref})")
         if repo.github.lower() == cfg.factory_repo.lower():
             check_policy_files(ctx, gh, repo.github, started)
-        result = "timeout" if outcome.timed_out else (outcome.result or "no-result")
+        result = outcome.stopped or outcome.result or "no-result"
         where = finish_card(ctx, gh, project, card, entry, item, result)
         results.append((entry, result, where))
         board.release(cfg.state(), [entry.ref])
@@ -682,6 +697,9 @@ def summarize(ctx: agents.RunContext, run_id: str, results: list[tuple]) -> None
     lines = [f"Factory run {run_id}: {len(results)} coding session(s)."]
     if results:
         lines.append(describe_results(results))
+    if ctx.meter:
+        lines.append(ctx.meter.summary())
+    lines = [line for line in lines if line]
     text = "\n".join(lines)
     log.info("%s", text)
     if ctx.cfg.post_run_summary:

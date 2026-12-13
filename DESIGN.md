@@ -114,15 +114,16 @@ A **work session** (nightly):
    the factory repo, the controller checks the PRs it touched against
    `[policy]` in `config/autonomy.toml` (see "Guardrails"). Stop after
    `max_coding_sessions`, when time runs short (time is kept back for
-   step 4), or when a session reports `blocked` (an environment problem
+   step 4), when the plan has no room for another session (see "Plan
+   usage"), or when a session reports `blocked` (an environment problem
    that would hit the next one too).
 4. **Prioritize (closing).** The prioritizer runs again, told what each
    coding session did and where its card went, and re-ranks. This is the
    board the maintainer sees during the day, so it's also when the
    prioritizer raises priority calls the night's work made necessary. The
    maintainer's moves and answers then shape the next session's opening pass.
-5. **Summarize.** One line per session, posted to Slack (each item worked
-   already has its comment).
+5. **Summarize.** One line per session, and the plan usage the run took,
+   posted to Slack (each item worked already has its comment).
 
 Two other kinds of run: **prioritize** (the prioritizer alone; none
 scheduled yet) and the daily **login check** (the preflight alone, posting
@@ -131,6 +132,28 @@ morning rather than at 1 AM).
 
 Every agent ends with a `FACTORY_RESULT: worked | nothing-to-do |
 needs-input | blocked` line, which the controller reads.
+
+### Plan usage
+
+`factory/usage.py`, ported from gadget-monitor's `nightly/usage.py`
+(factory issue #4). The factory shares the Claude plan's limits (a rolling
+5-hour window and a week) with the maintainer's own use. Before and after
+every agent session the controller reads how much of each is used (the
+numbers `/usage` shows in Claude Code; the provider's `plan_usage()`, from
+the endpoint Claude Code calls, with the factory's login) and appends the
+session to `plan-usage.jsonl` in the state directory.
+
+A session starts only if, for both the window and the week, the usage now
+plus the most a recent session of its kind used (the last 14; a guess
+until there are any) plus a buffer stays within 100%. A coding session in
+a work session also needs room for the closing prioritizer pass. The
+buffers are `[usage]` in `config/factory.toml`; the week's is larger
+because running out of the week locks the maintainer out for days. When
+there's no room, coding stops (a prioritizer pass is skipped), and the run
+summary says why. The endpoint isn't documented: with no reading the gate
+stays shut and Slack says so (once, then daily); `[usage] gate = false`
+runs without it, still recording what it can. `factoryctl usage` shows the
+usage now and recent sessions'.
 
 ### The kanban board
 
@@ -172,7 +195,7 @@ cards in Ready, top first.
   | `worked` | Blocked if labelled so; Needs review if labelled so or it has an open PR; else Ready (more to do) |
   | `needs-input` | Blocked or Needs review, as labelled; Blocked if neither |
   | `nothing-to-do` | Blocked or Needs review, as labelled; else Triage, to be judged again |
-  | `blocked`, a timeout, a failed sandbox | Ready, where the prioritizer re-ranks it |
+  | `blocked`, a timeout, an idle stop, a failed sandbox | Ready, where the prioritizer re-ranks it |
 
   A card the maintainer moved during the session is left where they put
   it. The controller comments the result, and where the card went, on the
@@ -251,14 +274,16 @@ things and try again, and the VM is thrown away afterwards.
 
 - **Base image** (`factory/sandbox/base_image.py`): Rocky Linux 10
   GenericCloud (the production OS), plus what production hosts have
-  installed (podman, podman-compose, Apache with mod_ssl, NFS client) and
+  installed (podman, podman-compose, Apache with mod_ssl, NFS client and
+  server) and
   the agent tools. Built once (several minutes), compressed (about 2 GB),
   rebuilt automatically when its inputs change.
 - **Per session** (`templates/sandbox/session-user-data.yaml`): cloud-init
   makes the VM look like the service's host (or, for a generic repo, a
   made-up one; see "Generic sandboxes"): the same hostname and FQDN
   (resolving to the VM itself), `/root/VM.set` and the service account,
-  `/service/shire` and `/local`, and Apache on 80/443 forwarding to
+  `/service/shire` (an NFS mount with root_squash, served from the VM
+  itself) and `/local`, and Apache on 80/443 forwarding to
   `127.0.0.1:8080` as IT's reverse proxy does.
 - **Throwaway disk.** The base image is opened with `snapshot=on`: qemu
   writes changes to a temporary file in the scratch directory and deletes
@@ -292,8 +317,8 @@ same versions as the agent container, from the same install script.
 | Reverse proxy | Apache, Let's Encrypt cert (mod_md), PACS `ssl.conf` | Apache, self-signed cert, the same `ssl.conf` |
 | SELinux, timezone | permissive, America/Los_Angeles | same |
 | Repo checkout | `/root/<repo>` | same |
-| `/service/shire` | NFS share, root_squash, real secrets | empty local dir; agent makes stand-in secrets |
-| Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable: private and campus networks are firewalled off (`config/egress.toml`) |
+| `/service/shire` | NFS share, root_squash, real secrets | NFS mount, root_squash, served by the VM itself over loopback; empty: agent makes stand-in secrets as the service account |
+| Other hosts (NFS server, monitoring targets, other VMs) | reachable | not reachable: the VM's traffic to private and campus networks is firewalled off (`config/egress.toml`) |
 | Inbound internet traffic, real TLS | yes | no |
 | GPUs, Globus, host certificates | per service | none: those repos are `generic` or `none` (below) |
 
@@ -318,7 +343,9 @@ the VM lacks (no data partition, no NFS, no GPU, no other hosts, ...).
   items like any other, costs them knowing verification is weaker, and
   leaves out items that only make sense with what the VM lacks.
 
-Postgres, GPU and DTN are generic. Where a repo's scripts key on the
+Postgres, GPU and DTN are generic, and so is service-example, which
+has no production host at all (factory issue #39): its `not_faithful`
+line says so, and that the sandbox is the only place it runs. Where a repo's scripts key on the
 host's short name or check the service account's ids, the config gives
 those (postgres as `mpg`; DTN as `rohan1`, the host its `deploy.sh` runs
 both the proxy and Globus on, with its real `astro-dtn` ids); the FQDN
@@ -370,8 +397,9 @@ Known gaps (each is an issue in the factory repo):
 - All agents post as the maintainer's GitHub account, told apart only by a
   `🤖` marker line.
 - Slack is one-way: the maintainer answers on GitHub.
-- There is no plan-usage budget yet, only time, turn and session limits
-  (the nightly agent's `usage.py` should be ported).
+- The plan-usage gate sizes a session by the most a recent one used; it
+  isn't sampled during a session, so one session much larger than usual
+  can still run the window out.
 
 ## Changing the factory
 
@@ -396,7 +424,8 @@ call from `factory/cycle.py`.
 - **`claude -p` (headless) rather than background sessions.** Each session
   is a subprocess with a time limit and a JSON transcript. The nightly
   agent's `claude --bg` sessions needed idle polling and one-time interactive
-  setup. The cost: you can't attach to a running session. You can follow
+  setup; here the controller only watches the transcript grow, and stops a
+  session that goes quiet. The cost: you can't attach to a running session. You can follow
   the transcript, and use `factoryctl sandbox` to poke at a VM yourself.
 - **Podman inside the controller container**, rather than giving it the
   host's podman socket, so agent containers can't outlive it and the host's

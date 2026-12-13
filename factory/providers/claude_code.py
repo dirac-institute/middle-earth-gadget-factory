@@ -18,12 +18,17 @@ Sessions run headless: `claude -p` with the prompt on stdin, writing
 stream-json events (one JSON object per line) to stdout, which the controller
 saves as the transcript. The last event, type "result", has the final
 message.
+
+Plan usage (plan_usage()) comes from the endpoint Claude Code itself calls
+for /usage, with the login's access token. It isn't a documented API, so
+callers treat any failure as "no reading" (factory/usage.py).
 """
 from __future__ import annotations
 
 import json
 import re
 import time
+import urllib.request
 from pathlib import Path
 
 from ..secrets import Secrets
@@ -33,6 +38,7 @@ CREDENTIALS_SECRET = "claude-credentials.json"
 # Warn this many days before the refresh token itself expires (then nothing
 # but a new login helps).
 REFRESH_WARN_DAYS = 14
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 
 AUTH_ERROR = re.compile(
     r"invalid api key|please run /login|oauth token has expired|authentication_error"
@@ -170,3 +176,40 @@ class ClaudeCode(Provider):
             detail=f"subtype={result.get('subtype')} turns={result.get('num_turns')} "
                    f"cost_usd={result.get('total_cost_usd')}",
         )
+
+    # ── plan usage ───────────────────────────────────────────────────────────
+
+    def plan_usage(self, secrets: Secrets) -> dict:
+        oauth = _oauth(secrets.get(CREDENTIALS_SECRET))
+        if not oauth.get("accessToken"):
+            raise RuntimeError(f"{CREDENTIALS_SECRET} has no access token")
+        # Only Claude Code refreshes the login (doing it here would race it
+        # for the refresh token). Sessions refresh it and the controller saves
+        # it after each, so during a run it's fresh; an expired one waits.
+        if oauth.get("expiresAt", 0) / 1000 < time.time():
+            raise RuntimeError("the access token has expired; Claude Code renews it "
+                               "in its next session")
+        req = urllib.request.Request(USAGE_URL, headers={
+            "Authorization": "Bearer " + oauth["accessToken"],
+            "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": "gadget-factory",
+        })
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.load(r)
+        return parse_usage(data)
+
+
+def parse_usage(data) -> dict:
+    """The usage endpoint's answer, as Provider.plan_usage() returns it."""
+    if not isinstance(data, dict) or "five_hour" not in data or "seven_day" not in data:
+        raise RuntimeError("unexpected answer from the usage endpoint")
+    out = {}
+    for key in ("five_hour", "seven_day"):
+        # A window nobody has used yet (null, or no reset time) is at 0%.
+        window = data[key] or {}
+        used = window.get("utilization") or 0
+        if not isinstance(used, (int, float)):
+            raise RuntimeError(f"unexpected {key} utilization from the usage endpoint: {used!r}")
+        out[key] = float(used)
+        out[key + "_resets_at"] = window.get("resets_at")
+    return out
