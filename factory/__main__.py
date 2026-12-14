@@ -193,7 +193,10 @@ def main(argv=None) -> int:
     if args.cmd == "usage":
         print(usage.report(cfg, providers.get(cfg), Secrets.load(cfg.secrets_dir), args.n))
         print("\nCoding sessions by size (what the prioritizer is shown):\n")
-        print(accounting.actuals_table(accounting.load(cfg.state_dir)))
+        runs = accounting.load(cfg.state_dir)
+        print(accounting.actuals_table(runs))
+        print("\nSessions by kind (time, tokens, context):\n")
+        print(accounting.kinds_table(runs))
         return 0
     handlers = {"check": cmd_check, "login": cmd_login, "prepare": cmd_prepare,
                 "sandbox": cmd_sandbox, "show-prompt": cmd_show_prompt}

@@ -28,6 +28,15 @@ class SessionResult:
     # What the session took, for the run's accounting (None if not reported).
     turns: int | None = None
     cost_usd: float | None = None   # list-price equivalent, whatever the plan
+    api_minutes: float | None = None  # time spent waiting on the model
+    # Tokens, summed over the session: {"input", "output", "cache_read",
+    # "cache_write"}; and the same per model, with "cost_usd", in "models".
+    tokens: dict | None = None
+    models: dict | None = None
+    # The main conversation's context, in tokens: "first" (the prompt and
+    # system prompt, at the first model call), "peak", "window" (the model's
+    # limit), "compactions" (times it was summarized to fit).
+    context: dict | None = None
 
 
 class Provider(ABC):
