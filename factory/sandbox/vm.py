@@ -22,6 +22,7 @@ import subprocess
 import time
 from pathlib import Path, PurePosixPath
 
+from .. import watch
 from . import seed
 
 log = logging.getLogger(__name__)
@@ -183,14 +184,12 @@ class SandboxVM:
                  f"cat > {shlex.quote(str(path))} && chmod {mode} {shlex.quote(str(path))}",
                  stdin=data)
 
-    def run_streaming(self, command: str, out_path: Path, timeout_s: int) -> int | None:
-        """Run a command, saving stdout+stderr to out_path. None if it timed out."""
+    def run_streaming(self, command: str, out_path: Path, timeout_s: int,
+                      idle_s: int = 0) -> int | str:
+        """Run a command, saving stdout+stderr to out_path. Returns its exit
+        status, or watch.TIMEOUT / watch.IDLE if it was stopped (watch.wait)."""
         with open(out_path, "wb") as out:
             proc = subprocess.Popen(self._ssh_cmd(command), stdout=out, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL)
-            try:
-                return proc.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-                return None
+            # Killing ssh ends the session; the VM is thrown away right after.
+            return watch.wait(proc, out_path, timeout_s=timeout_s, idle_s=idle_s, stop=proc.kill)
